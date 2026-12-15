@@ -120,6 +120,10 @@ class PlayerConfig:
     # Track tab port -> URL the browser opens for it (the proxy name, never
     # the raw lab address). Keys are strings because JSON keys are.
     tab_urls: dict[str, str] = field(default_factory=dict)
+    # Sandbox service name -> URL, for track tabs that name a UI (hostname:) and no port.
+    tab_hosts: dict[str, str] = field(default_factory=dict)
+    # Literal text in the chapters -> text, applied before rendering (profile ``replace``).
+    replace: dict[str, str] = field(default_factory=dict)
     terminal_url: str = "/terminal/"
     # Access control (rodeo.player.auth). Empty auth_file = no login, for
     # local runs and tests; ``rodeo player setup`` always sets it.
@@ -128,8 +132,8 @@ class PlayerConfig:
     hosts: dict[str, str] = field(default_factory=dict)
     # Seconds one check script may run before it is stopped and counted as failed.
     check_timeout: int = CHECK_TIMEOUT
-    # Where the host checks that each lab tab answers: tab port (as a string)
-    # or "terminal" -> a URL on the lab network or loopback, never the public
+    # Where the host checks that each lab tab answers: tab port (as a string),
+    # a tab_hosts service name, or "terminal" -> a URL on the lab network or loopback, never the public
     # names (those need the student's cookie). Empty: no lab health shown.
     probes: dict[str, str] = field(default_factory=dict)
     # False for a lab profile without a track: no chapters, the UIs and a terminal.
@@ -273,18 +277,31 @@ class Player:
         return [Tab(title=str(t.get("title") or ""), type=str(t.get("type") or "service"),
                     port=t.get("port")) for t in self.cfg.lab_tabs]
 
+    def _tab_url(self, t: Tab) -> str:
+        """A UI tab's address: by its port, or, for a tab that names its sandbox
+        service and no port (``type: browser``, ``hostname: smlm-www``), by that name."""
+        if t.type == "service" and t.port is not None:
+            return self.cfg.tab_urls.get(str(t.port), "")
+        if t.port is None and t.hostname and t.type in ("service", "browser", "website"):
+            return self.cfg.tab_hosts.get(t.hostname, "")
+        return ""
+
+    @staticmethod
+    def _probe_key(t: Tab) -> str:
+        if t.type == "terminal":
+            return "terminal"
+        return str(t.port) if t.port is not None else t.hostname
+
     def tabs(self, index: int) -> list[dict[str, Any]]:
         out = []
         for i, t in enumerate(self._tab_list(index)):
             if t.type == "terminal":
                 url = self.cfg.terminal_url
-            elif t.type == "service" and t.port is not None:
-                url = self.cfg.tab_urls.get(str(t.port), "")
+            else:
+                url = self._tab_url(t)
                 # The track's tab path (e.g. a Gitea repo page), on the same UI name.
                 if url and t.path not in ("", "/") and _TAB_PATH.fullmatch(t.path):
                     url = url.rstrip("/") + t.path
-            else:
-                url = ""
             out.append({"index": i, "title": t.title, "type": t.type, "url": url})
         return out
 
@@ -300,7 +317,7 @@ class Player:
             with self._lock:
                 pos, busy, last = dict(self._pos), self._busy, self._last
             tabs = self._tab_list(pos["current"])
-            keys = ["terminal" if t.type == "terminal" else str(t.port) for t in tabs]
+            keys = [self._probe_key(t) for t in tabs]
             urls = [self.cfg.probes.get(k, "") for k in keys]
             todo = [u for u in urls if u]
             results: dict[str, bool] = {}
@@ -360,7 +377,7 @@ class Player:
         if not 0 <= index <= self.readable():
             raise IndexError(index)
         ch = self.runner.chapter(index)
-        body = self.runner.render(index, urls=self.cfg.tab_urls)
+        body = self.runner.render(index, urls=self.cfg.tab_urls, replace=self.cfg.replace)
         return {**self._chapter_summary(ch), "body": body, "tabs": self.tabs(index),
                 "teaser": plain(ch.teaser), **outline(body)}
 

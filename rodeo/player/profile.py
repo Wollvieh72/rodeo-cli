@@ -5,6 +5,7 @@ its ``rodeo-plan.yaml`` (``rodeo/data/examples/<profile>/player.yaml``)::
 
     title: SUSE Virtualization Rodeo
     track_repo: https://github.com/SUSE-Technical-Marketing/suse-virt-rodeo.git  # optional
+    track_path: tracks/<name>             # optional: the chapters' folder in track_repo (default: its root)
     guide_url: https://.../workshop-guide/  # optional: web guide when there is no track
     kubeconfig: harvester-kubeconfig      # file rodeo up writes in ~/.rodeo (optional)
     student_ssh_key: /opt/.../lab-vm-key  # student's default SSH key (optional)
@@ -14,6 +15,8 @@ its ``rodeo-plan.yaml`` (``rodeo/data/examples/<profile>/player.yaml``)::
         upstream: 192.168.122.10:443      # on the lab network
         scheme: https                     # https (default) or http
         tab_port: 8443                    # the port the track's tabs use
+        tab_hostname: harvester-www       # optional: a tab that names this UI by its sandbox
+                                          # service (``hostname:``, no port) opens it too
         lobby: true                       # false: the lobby does not wait for it (a UI
                                           # the student brings up later in the lab)
     student_libvirt: false                # student may use virsh (qemu:///system); root-equivalent
@@ -25,6 +28,11 @@ its ``rodeo-plan.yaml`` (``rodeo/data/examples/<profile>/player.yaml``)::
         password: ??harvester_admin_password
     variables:                            # track variable: ??secrets.yaml key
       HARVESTER_PASSWORD: ??harvester_admin_password
+    values:                               # track variable: plain text, never a secret
+      COMPANY_NAME: Vertex Trust Bank
+      HARVESTER_URL: "{ui:hv}"            # a UI's own address (https://<name>/); {ui_host:hv}: the name
+    replace:                              # literal text in the chapters -> text (e.g. a sandbox host
+      "harvester.${_SANDBOX_ID}.sandbox.example": harvester.lab   # name in a command run on a lab VM)
 
 Instructions come from the track or, without one, from ``guide_url``; with
 neither the player shows the UIs, a terminal and the credentials, with the
@@ -40,7 +48,7 @@ and the credentials, and the player is still the only public listener.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -57,6 +65,16 @@ _FILE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")
 _RESERVED = {"player", "www", "terminal"}
 _COMMAND_RE = re.compile(r"^[a-z][a-z0-9-]{1,39}$")
 _TEXT_RE = re.compile(r"^[^\x00-\x1f<>]{1,80}$")
+# A sandbox service name, as a track tab's ``hostname:`` writes it.
+_HOSTNAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
+# The chapters' folder inside the track repository: relative, plain names.
+_TRACK_PATH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}(/[A-Za-z0-9][A-Za-z0-9._-]{0,99}){0,7}$")
+# A plain value may be (or hold) the address of one of the lab's UIs.
+_UI_REF_RE = re.compile(r"\{(ui|ui_host):([a-z][a-z0-9]{0,14})\}")
+# Names that carry secrets never take a plain value: those are ??<secrets key>.
+_SECRET_NAME_RE = re.compile(r"PASSWORD|PASSWD|PWD|SECRET|TOKEN|KEY$")
+MAX_VALUE = 200
+MAX_REPLACE = 20
 
 
 class ProfileError(ValueError):
@@ -71,6 +89,7 @@ class PlayerUI:
     tab_port: int   # the track tab's port, e.g. 8443
     scheme: str = "https"  # how the product serves it: https (self-signed is fine) or http
     lobby: bool = True     # False: not probed, so the lobby does not wait for it
+    tab_hostname: str = ""  # the sandbox service a track tab names (hostname:, no port), or ""
 
 
 @dataclass(frozen=True)
@@ -99,6 +118,14 @@ class PlayerProfile:
     # root): a sudoers rule for exactly these. Needs student_libvirt, which is
     # already root-equivalent, so it adds no exposure.
     student_rodeo_commands: tuple[str, ...] = ()
+    # The chapters' folder in track_repo when they are not at its root (the SMLM workshop track: tracks/smlms).
+    track_path: str = ""
+    # Track variables with a plain value: TRACK_VAR -> text, never a secret. ``{ui:<key>}``
+    # becomes that UI's address (https://<name>/), ``{ui_host:<key>}`` its name.
+    values: dict[str, str] = field(default_factory=dict)
+    # Literal text in the chapters -> text, e.g. a sandbox host name in a command the student runs
+    # on a lab VM. The replacement may use {ui:<key>} / {ui_host:<key>} like values.
+    replace: dict[str, str] = field(default_factory=dict)
 
     def ui(self, key: str) -> PlayerUI | None:
         return next((u for u in self.uis if u.key == key), None)
@@ -109,12 +136,9 @@ class PlayerProfile:
         if unknown:
             raise ProfileError(f"no UI {sorted(unknown)[0]!r} in profile {self.name} "
                                f"(it has: {', '.join(u.key for u in self.uis)})")
-        uis = tuple(PlayerUI(u.key, u.label, overrides.get(u.key, u.upstream), u.tab_port, u.scheme,
-                             u.lobby)
-                    for u in self.uis)
-        out = PlayerProfile(self.name, self.title, self.track_repo, uis, self.kubeconfig,
-                            self.student_ssh_key, dict(self.variables), self.guide_url, self.credentials,
-                            self.student_libvirt, self.student_vm_access, self.student_rodeo_commands)
+        uis = tuple(replace(u, upstream=overrides.get(u.key, u.upstream)) for u in self.uis)
+        out = replace(self, uis=uis, variables=dict(self.variables), values=dict(self.values),
+                      replace=dict(self.replace))
         out.validate()
         return out
 
@@ -124,6 +148,10 @@ class PlayerProfile:
             raise ProfileError(f"{where}: title is empty")
         if self.track_repo and not self.track_repo.startswith("https://"):
             raise ProfileError(f"{where}: track_repo must be an https:// git URL")
+        if self.track_path and not (self.track_repo and _TRACK_PATH_RE.match(self.track_path)
+                                    and ".." not in self.track_path.split("/")):
+            raise ProfileError(f"{where}: track_path is a relative folder in track_repo "
+                               f"(and needs one), got {self.track_path!r}")
         if self.guide_url and not re.match(r"^https://[^\s<>\"']+$", self.guide_url):
             raise ProfileError(f"{where}: guide_url must be an https:// address")
         if len(self.credentials) > MAX_CREDENTIALS:
@@ -145,7 +173,7 @@ class PlayerProfile:
                 raise ProfileError(f"{where}: credentials need a label, a user and password: ??<secrets key>")
         if len(self.uis) > MAX_UIS:
             raise ProfileError(f"{where}: uis takes at most {MAX_UIS} entries")
-        keys, ports = set(), set()
+        keys, ports, hostnames = set(), set(), set()
         for u in self.uis:
             if not key_ok(u.key):
                 raise ProfileError(f"{where}: UI key {u.key!r} must be a short lowercase name "
@@ -158,8 +186,13 @@ class PlayerProfile:
                 raise ProfileError(f"{where}: tab_port {u.tab_port} is not a port")
             if u.key in keys or u.tab_port in ports:
                 raise ProfileError(f"{where}: UI keys and tab ports must be unique ({u.key}, {u.tab_port})")
+            if u.tab_hostname and (not _HOSTNAME_RE.match(u.tab_hostname) or u.tab_hostname in hostnames):
+                raise ProfileError(f"{where}: UI {u.key} tab_hostname must be a unique host name, "
+                                   f"got {u.tab_hostname!r}")
             keys.add(u.key)
             ports.add(u.tab_port)
+            if u.tab_hostname:
+                hostnames.add(u.tab_hostname)
         if self.kubeconfig and not _FILE_RE.match(self.kubeconfig):
             raise ProfileError(f"{where}: kubeconfig is a file name under ~/.rodeo, got {self.kubeconfig!r}")
         if self.student_ssh_key and not self.student_ssh_key.startswith("/"):
@@ -167,6 +200,27 @@ class PlayerProfile:
         for var, secret in self.variables.items():
             if not _VAR_RE.match(var) or not _FILE_RE.match(secret):
                 raise ProfileError(f"{where}: variables maps TRACK_VAR: secrets_key, got {var!r}: {secret!r}")
+        for var, text in self.values.items():
+            if not _VAR_RE.match(var) or var in self.variables:
+                raise ProfileError(f"{where}: values maps TRACK_VAR: text (a name not in variables), got {var!r}")
+            if _SECRET_NAME_RE.search(var):
+                raise ProfileError(f"{where}: values.{var} looks like a secret: put it in variables "
+                                   "as ??<secrets key>")
+            if not text or len(text) > MAX_VALUE or re.search(r"[\x00-\x1f]", text):
+                raise ProfileError(f"{where}: values.{var} must be one line of 1 to {MAX_VALUE} characters")
+            for _kind, key in _UI_REF_RE.findall(text):
+                if key not in keys:
+                    raise ProfileError(f"{where}: values.{var} names UI {key!r}, which this profile does not have")
+        if len(self.replace) > MAX_REPLACE:
+            raise ProfileError(f"{where}: replace takes at most {MAX_REPLACE} entries")
+        for old, new in self.replace.items():
+            for text in (old, new):
+                if not text or len(text) > MAX_VALUE or re.search(r"[\x00-\x1f<>]", text):
+                    raise ProfileError(f"{where}: replace maps one line of text to another "
+                                       f"(1 to {MAX_VALUE} characters, no < or >), got {old!r}: {new!r}")
+            for _kind, key in _UI_REF_RE.findall(new):
+                if key not in keys:
+                    raise ProfileError(f"{where}: replace names UI {key!r}, which this profile does not have")
 
 
 def key_ok(key: str) -> bool:
@@ -183,6 +237,19 @@ def _secret_ref(name: str, var: str, value: Any) -> str:
     return text[2:]
 
 
+def resolve_values(values: dict[str, str], names: dict[str, str]) -> dict[str, str]:
+    """The plain values with ``{ui:<key>}`` / ``{ui_host:<key>}`` filled from the lab's
+    public *names* (UI key -> host name); a UI with no name leaves the value out."""
+    out = {}
+    for var, text in values.items():
+        missing = [key for _kind, key in _UI_REF_RE.findall(text) if not names.get(key)]
+        if missing:
+            continue
+        out[var] = _UI_REF_RE.sub(lambda m: (f"https://{names[m.group(2)]}/" if m.group(1) == "ui"
+                                             else names[m.group(2)]), text)
+    return out
+
+
 def parse(name: str, raw: Any) -> PlayerProfile:
     if not isinstance(raw, dict):
         raise ProfileError(f"{name}/{FILE} must be a mapping")
@@ -196,7 +263,7 @@ def parse(name: str, raw: Any) -> PlayerProfile:
             raise ProfileError(f"{name}/{FILE}: tab_port must be a number") from exc
         uis.append(PlayerUI(str(u.get("key") or ""), str(u.get("label") or u.get("key") or ""),
                             str(u.get("upstream") or ""), port, str(u.get("scheme") or "https"),
-                            bool(u.get("lobby", True))))
+                            bool(u.get("lobby", True)), str(u.get("tab_hostname") or "")))
     creds = []
     for i, c in enumerate(raw.get("credentials") or []):
         if not isinstance(c, dict):
@@ -206,6 +273,13 @@ def parse(name: str, raw: Any) -> PlayerProfile:
     variables = raw.get("variables") or {}
     if not isinstance(variables, dict):
         raise ProfileError(f"{name}/{FILE}: variables must be a mapping")
+    values = raw.get("values") or {}
+    if not isinstance(values, dict) or any(isinstance(v, (dict, list)) or v is None for v in values.values()):
+        raise ProfileError(f"{name}/{FILE}: values must map TRACK_VAR: text")
+    replacements = raw.get("replace") or {}
+    if not isinstance(replacements, dict) or any(isinstance(v, (dict, list)) or v is None
+                                                 for v in replacements.values()):
+        raise ProfileError(f"{name}/{FILE}: replace must map text: text")
     profile = PlayerProfile(
         name=name,
         title=str(raw.get("title") or ""),
@@ -219,6 +293,9 @@ def parse(name: str, raw: Any) -> PlayerProfile:
         student_libvirt=bool(raw.get("student_libvirt", False)),
         student_vm_access=tuple(str(x) for x in (raw.get("student_vm_access") or [])),
         student_rodeo_commands=tuple(str(x) for x in (raw.get("student_rodeo_commands") or [])),
+        track_path=str(raw.get("track_path") or "").strip("/"),
+        values={str(k): str(v) for k, v in values.items()},
+        replace={str(k): str(v) for k, v in replacements.items()},
     )
     profile.validate()
     return profile

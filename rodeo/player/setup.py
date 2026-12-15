@@ -55,7 +55,7 @@ from typing import Any
 from ..gitsha import SHA_RE
 from ..fleet.portal import CADDY_SHA512, CADDY_VERSION, STUDENT_SETUP_SCRIPT, STUDENT_USER
 from .fromstory import build_track, has_story
-from .profile import PlayerProfile, has_profile
+from .profile import PlayerProfile, has_profile, resolve_values
 from .profile import load as load_profile
 from .runner import CHECK_TIMEOUT, check_timeout_ok
 
@@ -338,21 +338,32 @@ def caddyfile(opts: SetupOptions) -> str:
 {uis}"""
 
 
+def track_root(opts: SetupOptions) -> Path:
+    """Where the chapters are: the checkout, or the profile's ``track_path`` in it."""
+    return TRACK_DIR / opts.profile.track_path if opts.repo and opts.profile.track_path else TRACK_DIR
+
+
 def player_config(opts: SetupOptions) -> dict:
     n = opts.names
     return {
-        "track_dir": str(TRACK_DIR),
+        "track_dir": str(track_root(opts)),
         "state_dir": str(STATE_DIR),
         "title": opts.title,
         "listen": "127.0.0.1",
         "port": PLAYER_PORT,
         "sandbox_id": opts.sandbox_id,
         "tab_urls": {str(ui.tab_port): f"https://{n[ui.key]}/" for ui in opts.profile.uis},
+        # Tabs that name a UI by its sandbox service (hostname:, no port).
+        "tab_hosts": {ui.tab_hostname: f"https://{n[ui.key]}/" for ui in opts.profile.uis if ui.tab_hostname},
+        # Literal text in the chapters -> text (the profile's replace, UI names filled in).
+        "replace": resolve_values(opts.profile.replace, n),
         "check_timeout": opts.check_timeout,
         # Health probes go straight to the upstreams Caddy proxies, not the
         # public names (those sit behind the lab login).
         "probes": {**{str(ui.tab_port): f"{ui.scheme}://{ui.upstream}/"
                       for ui in opts.profile.uis if ui.lobby},
+                   **{ui.tab_hostname: f"{ui.scheme}://{ui.upstream}/"
+                      for ui in opts.profile.uis if ui.lobby and ui.tab_hostname},
                    "terminal": f"http://127.0.0.1:{TTYD_PORT}/terminal/"},
         "terminal_url": "/terminal/",
         "track": bool(opts.repo),
@@ -494,6 +505,9 @@ if [ -f "$LABKEY" ]; then
   install -m 644 -o {STUDENT_USER} -g "$SG" "$LABKEY.pub" {home}/.ssh/id_ed25519.pub
 fi
 """ if lab_key else ""
+    # The profile's chapters folder must be in the pinned checkout (set -e stops the install).
+    track_path_check = (f"[ -d {q(str(TRACK_DIR / opts.profile.track_path))} ]"
+                        if opts.profile.track_path else "")
     track = f"""# The track at a pinned commit, root-only: it holds the solve scripts.
 command -v git >/dev/null || zypper -n -q in git-core
 if [ ! -d {TRACK_DIR}/.git ]; then git init -q {TRACK_DIR}; fi
@@ -501,6 +515,7 @@ git -C {TRACK_DIR} fetch -q --depth 1 {q(opts.repo)} {q(opts.track_ref)}
 git -C {TRACK_DIR} -c advice.detachedHead=false checkout -q --force FETCH_HEAD
 [ "$(git -C {TRACK_DIR} rev-parse HEAD)" = {q(opts.track_ref)} ]
 chmod 700 {TRACK_DIR}
+{track_path_check}
 """ if opts.repo else f"""# The lab's own chapters, written here before this script ran: keep them, root-only.
 install -d -m 700 {TRACK_DIR}
 chmod 700 {TRACK_DIR}
@@ -850,10 +865,13 @@ def run_setup(opts: SetupOptions, *, sudo_user: str | None) -> dict:
 
     from .runner import Runner
 
-    runner = Runner(TRACK_DIR, STATE_DIR, sandbox_id=opts.sandbox_id,
+    runner = Runner(track_root(opts), STATE_DIR, sandbox_id=opts.sandbox_id,
                     allow_empty=not (opts.repo or opts.chapters))
     seeded = []
     for key, value in lab_passwords(sudo_user, opts.profile.variables).items():
+        runner.set_variable(key, value)
+        seeded.append(key)
+    for key, value in resolve_values(opts.profile.values, opts.names).items():
         runner.set_variable(key, value)
         seeded.append(key)
     n = opts.names

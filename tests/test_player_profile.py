@@ -251,3 +251,83 @@ def test_player_test_accepts_expect_none(tmp_path, monkeypatch):
     r = CliRunner().invoke(player_cmd.test_cmd, ["--config", str(conf), "--expect",
                                                  str(tmp_path / "missing.yaml")])
     assert r.exit_code != 0 and "not a file" in r.output
+
+
+# -- a track in a subfolder, tabs by service name, plain values (smlm-workshop) --
+
+SMLM = {
+    "title": "SUSE Multi-Linux Hands-on Workshop",
+    "track_repo": "https://github.com/example/instruqt-smlm.git",
+    "track_path": "tracks/smlms",
+    "uis": [{"key": "smlm", "label": "SUSE Multi-Linux Manager", "upstream": "192.168.122.20:443",
+             "tab_port": 443, "tab_hostname": "smlm-www"}],
+    "variables": {"UNIVERSAL_PWD": "??lab_password"},
+    "values": {"COMPANY_NAME": "Chameleon Airlines", "SMLM_URL": "{ui:smlm}", "FQDN_SMLM": "{ui_host:smlm}"},
+    "replace": {"smlm.${_SANDBOX_ID}.instruqt.io": "smlm.rodeo.lab", "smlm-www.example": "{ui_host:smlm}"},
+}
+
+
+def test_a_track_in_a_subfolder_tabs_by_name_and_plain_values(tmp_path, monkeypatch):
+    prof = p.parse("smlm-workshop", SMLM)
+    assert prof.track_path == "tracks/smlms" and prof.ui("smlm").tab_hostname == "smlm-www"
+    opts = s.SetupOptions(base="1-2-3-4.sslip.io", track_ref=SHA, profile=prof)
+    opts.validate()
+    cfg = s.player_config(opts)
+    assert cfg["track_dir"] == str(s.TRACK_DIR / "tracks/smlms")
+    assert cfg["tab_hosts"] == {"smlm-www": f"https://{opts.names['smlm']}/"}
+    assert cfg["probes"]["smlm-www"] == "https://192.168.122.20:443/"
+    assert cfg["replace"] == {"smlm.${_SANDBOX_ID}.instruqt.io": "smlm.rodeo.lab",
+                              "smlm-www.example": opts.names["smlm"]}
+    from rodeo.player.server import PlayerConfig
+    PlayerConfig(**cfg)
+    text = s.install_script(opts, "/usr/local/bin/rodeo")
+    assert f"[ -d {s.TRACK_DIR}/tracks/smlms ]" in text  # the pinned commit must have the folder
+    assert subprocess.run(["bash", "-n"], input=text, text=True).returncode == 0
+    assert p.resolve_values(prof.values, opts.names) == {
+        "COMPANY_NAME": "Chameleon Airlines",
+        "SMLM_URL": f"https://{opts.names['smlm']}/",
+        "FQDN_SMLM": opts.names["smlm"],
+    }
+    # A value naming a UI the lab has no name for is left out, never shown half-filled.
+    assert p.resolve_values({"X_URL": "{ui:smlm}"}, {}) == {}
+
+
+def test_a_profile_without_the_new_fields_is_unchanged(examples):
+    prof = p.load("suse-edge", examples)
+    assert prof.track_path == "" and prof.values == {} and all(u.tab_hostname == "" for u in prof.uis)
+    opts = s.SetupOptions(base="1-2-3-4.sslip.io", track_ref=SHA, profile=prof)
+    cfg = s.player_config(opts)
+    assert cfg["track_dir"] == str(s.TRACK_DIR) and cfg["tab_hosts"] == {}
+    assert "[ -d " not in s.install_script(opts, "/usr/local/bin/rodeo").split("# The track at a pinned commit")[1][:600]
+
+
+def test_upstream_override_keeps_the_new_fields():
+    prof = p.parse("smlm-workshop", SMLM).with_upstreams({"smlm": "10.0.0.5:443"})
+    assert prof.ui("smlm").upstream == "10.0.0.5:443" and prof.ui("smlm").tab_hostname == "smlm-www"
+    assert prof.track_path == "tracks/smlms" and prof.values["COMPANY_NAME"] == "Chameleon Airlines"
+
+
+@pytest.mark.parametrize("change,match", [
+    ({"track_path": "../etc"}, "track_path"),
+    ({"track_path": "a/../../b"}, "track_path"),
+    ({"track_path": "a b"}, "track_path"),
+    ({"track_repo": "", "track_path": "tracks/x"}, "track_path"),
+    ({"uis": [{**SMLM["uis"][0], "tab_hostname": "Bad_Name"}]}, "tab_hostname"),
+    ({"uis": [SMLM["uis"][0], {"key": "b", "upstream": "1.2.3.4:443", "tab_port": 444,
+                               "tab_hostname": "smlm-www"}]}, "tab_hostname"),
+    ({"values": {"LAB_PASSWORD": "hunter2"}}, "looks like a secret"),
+    ({"values": {"API_TOKEN": "x"}}, "looks like a secret"),
+    ({"values": {"UNIVERSAL_PWD": "x"}}, "not in variables|looks like a secret"),
+    ({"values": {"X": "a\nb"}}, "one line"),
+    ({"values": {"X": ""}}, "one line"),
+    ({"values": {"X_URL": "{ui:gitea}"}}, "does not have"),
+    ({"values": {"X": ["a"]}}, "TRACK_VAR: text"),
+    ({"replace": {"a": "<script>"}}, "no < or >"),
+    ({"replace": {"": "b"}}, "one line"),
+    ({"replace": {"a": "{ui_host:gitea}"}}, "does not have"),
+    ({"replace": {f"t{i}": "x" for i in range(p.MAX_REPLACE + 1)}}, "at most"),
+    ({"replace": ["a"]}, "text: text"),
+])
+def test_bad_new_fields_are_refused(change, match):
+    with pytest.raises(p.ProfileError, match=match):
+        p.parse("t", {**SMLM, **change})

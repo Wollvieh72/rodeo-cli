@@ -392,3 +392,26 @@ def test_page_counts_are_singular_for_one():
     js = (Path(__file__).resolve().parents[1] / "rodeo/data/player/static/player.js").read_text()
     assert not re.findall(r"\$\{[^}]*\}\s+(?:chapters|tasks|steps)\b", js)
     assert 'nCh === 1 ? "chapter" : "chapters"' in js
+
+
+def test_a_tab_that_names_its_service_opens_that_ui(served):
+    """The SMLM workshop track's tabs: type browser, hostname smlm-www, no port."""
+    from rodeo.player.runner import Tab
+
+    _, player = served
+    player.cfg.tab_hosts["smlm-www"] = "https://smlm.lab.example/"
+    player.cfg.probes["smlm-www"] = "https://192.168.122.20:443/"
+    tabs = [Tab(title="SMLM UI", type="browser", hostname="smlm-www"),
+            Tab(title="Other", type="browser", hostname="other-www"),
+            Tab(title="Ubuntu", type="terminal", hostname="ubuntu2404lts")]
+    player._tab_list = lambda index: tabs
+    got = player.tabs(0)
+    assert got[0]["url"] == "https://smlm.lab.example/" and got[1]["url"] == ""
+    assert [player._probe_key(t) for t in tabs] == ["smlm-www", "other-www", "terminal"]
+
+
+def test_profile_replace_changes_the_chapter_text_before_rendering(served):
+    _, player = served
+    body = player.runner.render(0, replace={"Hello": "Hi there"})
+    assert body.startswith("Hi there") and "Hello" not in body
+    assert "Hello" in player.runner.render(0)

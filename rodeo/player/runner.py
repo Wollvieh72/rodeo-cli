@@ -392,8 +392,14 @@ class Runner:
         """Seed a value the track-level setup would otherwise have set."""
         _agent.set_var(self.vars_file, key, value)
 
-    def render(self, index: int | None = None, urls: dict[str, str] | None = None) -> str:
-        return render_body(strip_rmstory_spans(self.chapter(index).body), self.variables(), urls)
+    def render(self, index: int | None = None, urls: dict[str, str] | None = None,
+               replace: dict[str, str] | None = None) -> str:
+        """The chapter's body for the student. *replace*: literal text -> text first (the
+        profile's ``replace``, validated there: one line, no HTML)."""
+        body = self.chapter(index).body
+        for old, new in (replace or {}).items():
+            body = body.replace(old, new)
+        return render_body(strip_rmstory_spans(body), self.variables(), urls)
 
     # -- subprocesses -------------------------------------------------------
 
