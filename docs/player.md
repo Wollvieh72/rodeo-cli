@@ -461,6 +461,22 @@ telco also keep their web guide as a button), `virt-workshop`,
 - **variables**: passwords the track shows. Always `??<key>`, never the
   password itself.
 
+- **track_path**: the chapters' folder in `track_repo` when they are not at
+  its root (the SMLM workshop track keeps them in `tracks/smlms`). The pinned commit must
+  have it, or setup stops.
+- **tab_hostname** (on a UI): the sandbox service a track tab names instead of
+  a port. The SMLM workshop track's tabs are `type: browser`, `hostname: smlm-www`;
+  `tab_hostname: smlm-www` opens the SMLM UI for them.
+- **values**: track variables with a plain value, for what is no secret
+  (`COMPANY_NAME: Chameleon Airlines`). `{ui:<key>}` becomes that UI's address
+  in the player (`https://<name>/`), `{ui_host:<key>}` its name. A name that
+  looks like a secret (`PASSWORD`, `PWD`, `SECRET`, `TOKEN`, `..._KEY`) is
+  refused: those stay `??<key>` under `variables`.
+- **replace**: literal text in the chapters, replaced before they are shown.
+  For a sandbox host name in a command the student runs on a lab VM
+  (`"smlm.${_SANDBOX_ID}.<sandbox domain>": smlm.rodeo.lab`), which the player's
+  own address rewriting does not reach. One line each, no HTML, at most 20.
+
 Both resolve `??<key>` the way `rodeo up` did: the host's `~/.rodeo/secrets.yaml`
 (the deploying user's over root's) and, over it, the lab's own
 `.rodeo-secrets.yaml` (suse-telco keeps `mgmt_root_password` there).
