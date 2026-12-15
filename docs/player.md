@@ -14,7 +14,8 @@ does it by hand for any other lab; on an existing fleet, `rodeo fleet player-set
 What the player shows comes from the profile's `player.yaml` (see
 [Player profiles](#player-profiles)). Profiles that ship one today:
 `harvester`, `harvester-2n`, `rancher` (`rancher-lab-config`), `rancher-test`,
-`suse-edge`, `suse-telco`, `virt-rodeo`, `virt-workshop`, `virt-workshop-2n`.
+`smlm-workshop`, `suse-edge`, `suse-telco`, `virt-rodeo`, `virt-workshop`,
+`virt-workshop-2n`.
 
 ## How it fits together
 
@@ -428,7 +429,8 @@ variables:                                # track variable: ??secrets.yaml key
 Shipped profiles: `virt-rodeo`, `suse-edge` and `suse-telco` (track; edge and
 telco also keep their web guide as a button), `virt-workshop`,
 `virt-workshop-2n` (web guide), `harvester`, `harvester-2n`, `rancher-test`,
-`rancher-lab-config` (no instructions).
+`rancher-lab-config` (no instructions), `smlm-workshop` (track in a subfolder,
+tabs by service name, plain values).
 
 - **uis**: one to eight product UIs. Each gets its own name, its own Caddy site
   behind the lab login, and the track tabs on `tab_port` open it. A track tab

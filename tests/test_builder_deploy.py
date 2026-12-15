@@ -309,7 +309,7 @@ def test_player_step_says_why_a_rodeo_with_no_chapters_gets_no_player(tmp_path):
 
 # A base profile with no player.yaml, and no base at all: the player reads the lab itself,
 # so the step installs it without naming a profile (rodeo.player.fromplan).
-@pytest.mark.parametrize("base", ["", "smlm-workshop"])
+@pytest.mark.parametrize("base", ["", "harvester-ha"])
 def test_player_step_lets_a_rodeo_without_a_player_profile_read_the_lab(tmp_path, base):
     lab = _chapter_lab(tmp_path)
     step = deploywork.player_step(lab, {}, base, {}, "rodeo", sudo=False)
