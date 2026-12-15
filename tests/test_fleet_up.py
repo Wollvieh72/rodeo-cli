@@ -242,7 +242,7 @@ def _edited(tmp_path, **changes):
     return path
 
 
-@pytest.mark.parametrize("change", [{"player": False}, {"profile": "smlm-workshop"}])
+@pytest.mark.parametrize("change", [{"player": False}, {"profile": "harvester-ha"}])
 def test_up_without_the_player_ignores_the_player_steps(tmp_path, steps, change):
     # A portal needs the player (it never publishes admin passwords): no portal here.
     path = _edited(tmp_path, portal={"enabled": False}, **change)
@@ -262,7 +262,7 @@ def test_runs_player_rules(tmp_path):
     assert runs()                                   # AWS + a profile with player.yaml
     assert not runs(player=False)                   # opted out
     assert not runs(profile="kvm-hosts")            # operators' KVM clusters
-    assert not runs(profile="smlm-workshop")        # no player.yaml: nothing to show
+    assert not runs(profile="harvester-ha")         # no player.yaml: nothing to show
     assert not runs(provider_type="gcp")            # no player on GCP yet
     assert runs(provider_type="gcp", player={"domain": "example.org"}) is True  # asked explicitly
 
@@ -326,13 +326,13 @@ def test_one_region_when_asked_for_given_a_subnet_or_for_a_kvm_cluster():
 
 def test_a_profile_without_a_player_gets_no_default_domain(tmp_path, steps, monkeypatch):
     # No player.yaml: no player: block (it would ask for the UI), so fleet up runs without one.
-    data = up.build_inventory(profile="smlm-workshop", count=2, portal=False, default_subnet=_subnet,
+    data = up.build_inventory(profile="harvester-ha", count=2, portal=False, default_subnet=_subnet,
                               nearest_region=lambda geo: "eu-north-1")
     assert "player" not in data
     monkeypatch.setattr("rodeo.providers.aws.AwsHostProvider.default_subnet", lambda self, p, **k: "subnet-d")
     monkeypatch.setattr("rodeo.fleet.placement.nearest_home_region", lambda geo=None: "eu-west-3")
     path = tmp_path / "smlm" / "workshop.yaml"
-    r = CliRunner().invoke(fleet_cmd.fleet_cmd, ["up", "-f", str(path), "--profile", "smlm-workshop",
+    r = CliRunner().invoke(fleet_cmd.fleet_cmd, ["up", "-f", str(path), "--profile", "harvester-ha",
                                                  "--count", "2", "--no-portal"])
     assert r.exit_code == 0, r.output
     assert "player" not in yaml.safe_load(path.read_text())

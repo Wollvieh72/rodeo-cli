@@ -1,0 +1,42 @@
+# What the rodeo player shows for this lab (see rodeo/player/profile.py).
+title: SUSE Multi-Linux Hands-on Workshop
+
+# The Instruqt track this lab rebuilds (workshop: in rodeo-plan.yaml); its chapters are in tracks/smlms.
+track_repo: https://github.com/SUSE-Technical-Marketing/instruqt-SMLM.git
+track_path: tracks/smlms
+
+uis:
+  - key: smlm
+    label: SUSE Multi-Linux Manager
+    upstream: 192.168.122.20:443
+    tab_port: 443
+    # The track's browser tabs name the sandbox service (hostname: smlm-www) and no port.
+    tab_hostname: smlm-www
+
+# The track's terminal tabs open on the clients; from the player's terminal the
+# student's own key logs in as root on them (ssh root@centos7, ...).
+student_vm_access: [192.168.122.31, 192.168.122.32, 192.168.122.41, 192.168.122.42,
+                    192.168.122.43, 192.168.122.44, 192.168.122.51]
+
+credentials:
+  - label: SUSE Multi-Linux Manager
+    user: myadmin
+    password: ??universal_pwd
+  - label: SUSE Multi-Linux Manager (admin)
+    user: admin
+    password: ??smlm_admin_password
+
+# Track variable: ??key in the host's ~/.rodeo/secrets.yaml (same form as rodeo-plan.yaml).
+variables:
+  UNIVERSAL_PWD: ??universal_pwd
+
+# Track variables with a plain value (the plan's workshop.facts); {ui:smlm} is the SMLM tab's address.
+values:
+  COMPANY_NAME: Chameleon Airlines
+  SMLM_USERNAME: myadmin
+  SMLM_URL: "{ui:smlm}"
+
+# The track's commands for the clients name the sandbox host; in this lab the clients reach SMLM as
+# smlm.rodeo.lab (as the plan's workshop.replace does for the PDF guide).
+replace:
+  "smlm.${_SANDBOX_ID}.instruqt.io": smlm.rodeo.lab

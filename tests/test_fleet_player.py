@@ -88,7 +88,7 @@ def test_player_setup_without_a_track_needs_no_ref_and_names_the_profile(tmp_pat
 
 def test_player_setup_refuses_a_profile_without_player_yaml(tmp_path):
     with pytest.raises(ConfigError, match="no player.yaml"):
-        fpl.fleet_player_setup(_inv(tmp_path, player=True, profile="smlm-workshop"))
+        fpl.fleet_player_setup(_inv(tmp_path, player=True, profile="kvm-hosts"))
 
 
 def test_a_lab_from_git_is_read_on_its_host_rather_than_from_a_bundled_profile(tmp_path):

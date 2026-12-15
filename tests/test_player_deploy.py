@@ -94,7 +94,7 @@ def test_a_base_profile_is_named_only_when_it_has_an_authored_player_yaml(tmp_pa
     assert "--profile rancher" in deploy.command({}, "/srv/lab", lab, base="rancher")
     # A base profile without a player.yaml, and no base at all: the lab says what to show
     # (rodeo.player.fromplan), so no profile is named.
-    for base in ("", "smlm-workshop"):
+    for base in ("", "kvm-hosts"):
         assert "--profile" not in deploy.command({}, "/srv/lab", lab, base=base)
 
 
