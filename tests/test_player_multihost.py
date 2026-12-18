@@ -414,3 +414,16 @@ def test_terminal_tabs_name_their_host(tmp_path):
                        terminal_hosts=list(HOSTS))
     urls = [t["url"] for t in Player(cfg).tabs(0)]
     assert urls == ["/terminal/?arg=manager", "/terminal/?arg=production", "/terminal/"]
+
+
+def test_selinux_tls_goes_to_caddy_state_dir():
+    """Under SELinux, httpd_t cannot read systemd credentials: owned-zone TLS goes to Caddy's state dir."""
+    from rodeo.player import profile as p, setup as s
+    prof = p.parse("r", {"title": "T", "uis": [{"key": "rancher", "upstream": "127.0.0.1:19443", "tab_port": 443}]})
+    with_tls = s.install_script(s.SetupOptions(base="1-2-3-4.sslip.io", track_ref="", profile=prof,
+                                               tls_pem="x"), "rodeo", "root")
+    assert "LoadCredential=\\nEnvironment=CREDENTIALS_DIRECTORY=/var/lib/rodeo-player-caddy/tls" in with_tls
+    assert 'install -m 600 -o rodeo-player-caddy' in with_tls
+    without = s.install_script(s.SetupOptions(base="1-2-3-4.sslip.io", track_ref="", profile=prof), "rodeo", "root")
+    assert "Environment=CREDENTIALS_DIRECTORY" not in without
+    assert "rm -f /etc/systemd/system/rodeo-player-caddy.service.d/selinux-tls.conf" in without
