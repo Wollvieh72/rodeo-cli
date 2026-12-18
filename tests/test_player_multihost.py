@@ -290,6 +290,8 @@ def test_another_port_is_in_every_address_and_the_caddyfile():
     assert cfg["tab_hosts"]["rancher"] == "https://rancher.1-2-3-4.sslip.io:8443/"
     caddy = s.caddyfile(opts)
     assert "\n1-2-3-4.sslip.io:8443 {" in caddy and "\nrancher.1-2-3-4.sslip.io:8443 {" in caddy
+    # No HTTP/3 there: it would bind UDP 8443, which SELinux refuses Caddy (httpd_t) on SLES 16.
+    assert "protocols h1 h2" in caddy
     # Products build absolute links from the name the browser used: with its port.
     rancher = caddy.split("rancher.1-2-3-4.sslip.io:8443 {")[1].split("\n}\n")[0]
     assert "header_up Host {hostport}" in rancher and "header_up X-Forwarded-Host {hostport}" in rancher
@@ -301,6 +303,7 @@ def test_another_port_is_in_every_address_and_the_caddyfile():
             s.SetupOptions(base="1-2-3-4.sslip.io", track_ref="", profile=_ui_profile(), port=bad).validate()
     # 443: as before.
     plain = s.caddyfile(s.SetupOptions(base="1-2-3-4.sslip.io", track_ref="", profile=_ui_profile()))
+    assert "protocols" not in plain
     assert "sslip.io:" not in plain and "{hostport}" not in plain.split("uplink.1-2-3-4")[0]
 
 

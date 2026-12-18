@@ -336,10 +336,13 @@ def caddyfile(opts: SetupOptions) -> str:
     uis = "\n".join(upstream(n[ui.key], ui.upstream, ui.scheme, ui.upstream_host) for ui in opts.profile.uis)
     # disable_redirects: Caddy must not bind :80. The lab already serves
     # something there (nginx), and tls internal needs no HTTP challenge.
+    # On another port, TCP only: HTTP/3 would also bind UDP there, which SELinux refuses Caddy's httpd_t for any
+    # port but the web ports (SLES 16, seen live 2026-12-18), and a firewall that opens the port opens it for TCP.
+    servers = "" if opts.port == 443 else "\n\tservers {\n\t\tprotocols h1 h2\n\t}"
     return f"""{{
 \tadmin off
 \tskip_install_trust
-\tauto_https disable_redirects
+\tauto_https disable_redirects{servers}
 }}
 
 {site(n['player'])} {{
