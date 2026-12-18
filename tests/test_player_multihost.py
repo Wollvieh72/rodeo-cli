@@ -335,3 +335,65 @@ def test_website_tabs_open_the_ui_of_their_first_name_or_a_public_site(tmp_path)
     assert url(Tab("A", "website", url="https://apps.rancher.io/")) == "https://apps.rancher.io/"
     assert url(Tab("O", "website", url="https://observability.ops.${_SANDBOX_ID}.rodeo.local")) == ""
     assert url(Tab("R", "browser", hostname="rancher")) == "https://rancher.1-2-3-4.sslip.io:8443/"
+
+
+# ---- a terminal tab per host ------------------------------------------------------------------
+
+def _term_profile(**extra):
+    from rodeo.player import profile as p
+
+    return p.parse("rancher", _profile_raw(script_hosts=HOSTS, ssh_key="/root/.ssh/id_ed25519",
+                                            root_terminals=True, **extra))
+
+
+def test_root_terminals_open_a_shell_on_the_tabs_host_and_nowhere_else(tmp_path):
+    import subprocess
+
+    from rodeo.player import setup as s
+
+    opts = s.SetupOptions(base="1-2-3-4.sslip.io", track_ref="", profile=_term_profile())
+    script = s.terminal_script(opts)
+    path = tmp_path / "term"
+    # Stand-ins for bash and ssh: print what would run.
+    path.write_text(script.replace("exec /bin/bash -l", "echo LOCAL-SHELL").replace("exec ssh", "echo SSH"))
+    run = lambda *a: subprocess.run(["bash", str(path), *a], capture_output=True, text=True, timeout=20)  # noqa: E731
+    assert run().stdout.strip() == "LOCAL-SHELL"                   # no arg: the player's own host
+    assert run("manager").stdout.strip() == "LOCAL-SHELL"
+    out = run("production").stdout
+    assert "SSH -tt -i /root/.ssh/id_ed25519" in out and out.strip().endswith("root@10.0.1.12")
+    for bad in ("kvm-host", "production;id", "-oProxyCommand=x"):
+        r = run(bad)
+        assert r.returncode == 2 and "no terminal" in r.stdout
+    assert run("ops", "production").returncode == 2
+    unit = s.ttyd_unit(opts)
+    assert "--url-arg" in unit and s.TERMINAL_CMD in unit and "User=" not in unit
+    files = s.install_script(opts, "/usr/local/bin/rodeo")
+    assert f"chmod 755 {s.TERMINAL_CMD}" in files
+    assert s.player_config(opts)["terminal_hosts"] == list(HOSTS)
+
+
+def test_without_root_terminals_the_student_shell_stays(tmp_path):
+    from rodeo.player import profile as p
+    from rodeo.player import setup as s
+
+    plain = s.SetupOptions(base="1-2-3-4.sslip.io", track_ref="", profile=p.parse("x", _profile_raw()))
+    assert "User=student" in s.ttyd_unit(plain) or f"User={s.STUDENT_USER}" in s.ttyd_unit(plain)
+    assert "--url-arg" not in s.ttyd_unit(plain) and s.TERMINAL_CMD not in s.install_script(plain, "rodeo")
+    with pytest.raises(p.ProfileError):
+        p.parse("x", _profile_raw(root_terminals=True))
+
+
+def test_terminal_tabs_name_their_host(tmp_path):
+    from rodeo.player.server import Player, PlayerConfig
+
+    track = tmp_path / "track"
+    d = track / "01-one"
+    d.mkdir(parents=True)
+    (d / "assignment.md").write_text("---\nslug: one\ntitle: One\ntabs:\n"
+                                     "- {title: Rancher Terminal, type: terminal, hostname: manager}\n"
+                                     "- {title: Production Terminal, type: terminal, hostname: production}\n"
+                                     "- {title: Other, type: terminal, hostname: kvm-host}\n---\nx\n")
+    cfg = PlayerConfig(track_dir=str(track), state_dir=str(tmp_path / "s"), script_hosts=HOSTS,
+                       terminal_hosts=list(HOSTS))
+    urls = [t["url"] for t in Player(cfg).tabs(0)]
+    assert urls == ["/terminal/?arg=manager", "/terminal/?arg=production", "/terminal/"]

@@ -137,6 +137,9 @@ class PlayerProfile:
     env_file: str = ""
     # Track variables setup takes from the hosts' environment (after env_file), for the chapters' text.
     host_variables: tuple[str, ...] = ()
+    # Each terminal tab a root shell on its own script host (as in the track's own platform), instead of
+    # one shell as the student on the player's host. Root on every host: for a lab of one student only.
+    root_terminals: bool = False
 
     def ui(self, key: str) -> PlayerUI | None:
         return next((u for u in self.uis if u.key == key), None)
@@ -246,6 +249,8 @@ class PlayerProfile:
         for name, path in (("ssh_key", self.ssh_key), ("env_file", self.env_file)):
             if path and not (path.startswith("/") and re.match(r"^[A-Za-z0-9_./-]+$", path) and ".." not in path):
                 raise ProfileError(f"{where}: {name} is an absolute path on the lab host, got {path!r}")
+        if self.root_terminals and not self.script_hosts:
+            raise ProfileError(f"{where}: root_terminals opens a shell per script host: set script_hosts")
         if self.ssh_key and not self.script_hosts:
             raise ProfileError(f"{where}: ssh_key is for script_hosts, which this profile does not have")
         for key in self.host_variables:
@@ -333,6 +338,7 @@ def parse(name: str, raw: Any) -> PlayerProfile:
         ssh_key=str(raw.get("ssh_key") or ""),
         env_file=str(raw.get("env_file") or ""),
         host_variables=tuple(str(x) for x in (raw.get("host_variables") or [])),
+        root_terminals=bool(raw.get("root_terminals", False)),
     )
     profile.validate()
     return profile
