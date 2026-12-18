@@ -148,6 +148,7 @@ class PlayerConfig:
     lab_tabs: list[dict[str, Any]] = field(default_factory=list)
     # A track with scripts for several hosts: track host name -> "local" (this host) or "[user@]address"
     # over SSH, in run order. Empty: only ``host``, locally, as before.
+    public_port: int = 443   # the HTTPS port of the player and its UIs, when not 443
     script_hosts: dict[str, str] = field(default_factory=dict)
     ssh_key: str = ""        # private key for script_hosts over SSH ("" = ssh's default)
     # Shell file of KEY=value lines read on a script's host before it runs ("" = none).
@@ -292,8 +293,19 @@ class Player:
         service and no port (``type: browser``, ``hostname: smlm-www``), by that name."""
         if t.type == "service" and t.port is not None:
             return self.cfg.tab_urls.get(str(t.port), "")
-        if t.port is None and t.hostname and t.type in ("service", "browser", "website"):
-            return self.cfg.tab_hosts.get(t.hostname, "")
+        if t.port is None and t.hostname and t.type in ("service", "browser", "website") \
+                and t.hostname in self.cfg.tab_hosts:
+            return self.cfg.tab_hosts[t.hostname]
+        if t.type == "website" and t.url:
+            # A sandbox address (https://uplink.production.<sandbox domain>/...): the UI whose
+            # tab_hostname is its first label, with its path. A public site stays as it is.
+            u = urllib.parse.urlsplit(t.url)
+            first = (u.hostname or "").split(".", 1)[0]
+            if first in self.cfg.tab_hosts:
+                base = self.cfg.tab_hosts[first]
+                return base.rstrip("/") + u.path if u.path not in ("", "/") and _TAB_PATH.fullmatch(u.path) else base
+            if u.scheme == "https" and "$" not in t.url and "[[" not in t.url:
+                return t.url
         return ""
 
     @staticmethod
@@ -438,6 +450,10 @@ class Handler(BaseHTTPRequestHandler):
         xff = self.headers.get("X-Forwarded-For") or ""
         return xff.split(",")[-1].strip() or self.client_address[0]
 
+    def _url(self, name: str, path: str) -> str:
+        port = self.player.cfg.public_port
+        return f"https://{name}{'' if port == 443 else f':{port}'}{path}"
+
     def _cookie(self) -> str:
         jar = SimpleCookie()
         try:
@@ -497,7 +513,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, b"ok", "text/plain")
             elif self._ui_label(host):
                 ret = urllib.parse.quote(self._safe_return(self.headers.get("X-Forwarded-Uri") or "/"), safe="")
-                self._redirect(f"https://{player}/auth/hop?to={self._ui_label(host)}&r={ret}")
+                self._redirect(self._url(player, f"/auth/hop?to={self._ui_label(host)}&r={ret}"))
             else:
                 self._locked()
             return True
@@ -508,7 +524,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._locked()
                 return True
             ret = urllib.parse.quote(self._safe_return((query.get("r") or ["/"])[0]), safe="")
-            self._redirect(f"https://{target}/.rodeo/auth?ticket={auth.ticket(target)}&r={ret}")
+            self._redirect(self._url(target, f"/.rodeo/auth?ticket={auth.ticket(target)}&r={ret}"))
             return True
         if path == "/.rodeo/auth" and self._ui_label(host):
             if auth.ticket_ok(host, (query.get("ticket") or [""])[0]):

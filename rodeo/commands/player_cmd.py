@@ -63,6 +63,8 @@ def serve_cmd(config_path: str) -> None:
               help="Point one of the profile's UIs elsewhere, e.g. hv=192.168.122.10:443.")
 @click.option("--harvester-upstream", default=None, hidden=True)  # older form of --upstream hv=...
 @click.option("--rancher-upstream", default=None, hidden=True)    # older form of --upstream rancher=...
+@click.option("--port", "https_port", type=int, default=443, show_default=True,
+              help="HTTPS port of the player and its UIs, where a lab product already holds 443.")
 @click.option("--check-timeout", type=int, default=None,
               help="Seconds one chapter check may run (10-3600, default 120).")
 @click.option("--json", "as_json", is_flag=True, help="Print the result as JSON.")
@@ -71,7 +73,7 @@ def setup_cmd(track_ref: str, profile_name: str | None, track_repo: str | None,
               domain: str | None, label: str | None, tls_stdin: bool, behind_proxy: bool,
               upstreams: tuple[str, ...],
               harvester_upstream: str | None, rancher_upstream: str | None, check_timeout: int | None,
-              as_json: bool) -> None:
+              https_port: int, as_json: bool) -> None:
     """Install the player on this lab host (root, after rodeo up)."""
     from ..player import fromplan, profile as p
     from ..player import setup as s
@@ -123,6 +125,7 @@ def setup_cmd(track_ref: str, profile_name: str | None, track_repo: str | None,
         base=base, track_ref=track_ref, profile=prof, track_repo=track_repo or "",
         chapters=chapters or "",
         sandbox_id=base.split(".", 1)[0], domain=(domain or "").strip(".").lower(), tls_pem=tls_pem,
+        port=https_port,
         **({} if check_timeout is None else {"check_timeout": check_timeout}),
     )
     try:
