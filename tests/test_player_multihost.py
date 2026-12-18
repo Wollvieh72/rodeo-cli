@@ -295,7 +295,11 @@ def test_another_port_is_in_every_address_and_the_caddyfile():
     # Products build absolute links from the name the browser used: with its port.
     rancher = caddy.split("rancher.1-2-3-4.sslip.io:8443 {")[1].split("\n}\n")[0]
     assert "header_up Host {hostport}" in rancher and "header_up X-Forwarded-Host {hostport}" in rancher
-    assert "firewall-cmd -q --add-port=8443/tcp" in s.install_script(opts, "/usr/local/bin/rodeo")
+    script = s.install_script(opts, "/usr/local/bin/rodeo")
+    assert "firewall-cmd -q --add-port=8443/tcp" in script
+    # SELinux enforcing: Caddy (httpd_t) may connect to the player, ttyd and the UIs.
+    assert "setsebool -P httpd_can_network_connect 1" in script
+    assert script.index("setsebool") < script.index("systemctl restart rodeo-player")
     from rodeo.player.profile import resolve_values
     assert resolve_values({"U": "{ui:rancher}"}, opts.names, 8443) == {"U": "https://rancher.1-2-3-4.sslip.io:8443/"}
     for bad in (80, 8680, 70000):
