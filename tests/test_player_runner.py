@@ -129,13 +129,13 @@ def test_passing_check_advances_and_runs_next_setup(tmp_path):
 def test_running_names_the_script_in_flight_and_clears_after(tmp_path):
     r = _runner(tmp_path)
     seen = []
-    real = r.run_command
+    real = r._popen
 
     def spy(*a, **kw):
         seen.append(r.running)
         return real(*a, **kw)
 
-    r.run_command = spy
+    r._popen = spy
     assert r.running is None
     r.enter()
     r.check()

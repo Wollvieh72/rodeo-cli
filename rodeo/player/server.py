@@ -34,7 +34,8 @@ from typing import Any
 from .auth import COOKIE, SESSION_SECONDS, Auth
 from .auth import load as load_auth
 from .outline import chapter_name, outline
-from .runner import CHECK_TIMEOUT, MoveResult, Runner, RunnerError, ScriptResult, Tab, check_timeout_ok
+from .runner import (CHECK_TIMEOUT, MoveResult, Runner, RunnerError, ScriptResult, Tab, check_script_hosts,
+                     check_timeout_ok)
 
 STATIC_DIR = Path(__file__).resolve().parents[1] / "data" / "player" / "static"
 LOOPBACK = {"127.0.0.1", "::1", "localhost"}
@@ -145,6 +146,12 @@ class PlayerConfig:
     # The lab's tabs when there is no track: [{title, type, port}] (service
     # tabs by tab port, plus the terminal). With a track, each chapter's own.
     lab_tabs: list[dict[str, Any]] = field(default_factory=list)
+    # A track with scripts for several hosts: track host name -> "local" (this host) or "[user@]address"
+    # over SSH, in run order. Empty: only ``host``, locally, as before.
+    script_hosts: dict[str, str] = field(default_factory=dict)
+    ssh_key: str = ""        # private key for script_hosts over SSH ("" = ssh's default)
+    # Shell file of KEY=value lines read on a script's host before it runs ("" = none).
+    env_file: str = ""
 
 
 def load_config(path: Path | str) -> PlayerConfig:
@@ -155,6 +162,8 @@ def load_config(path: Path | str) -> PlayerConfig:
         raise ValueError(f"unknown player config keys: {sorted(unknown)}")
     cfg = PlayerConfig(**data)
     check_timeout_ok(cfg.check_timeout)
+    if cfg.script_hosts:
+        check_script_hosts(cfg.script_hosts)
     return cfg
 
 
@@ -195,7 +204,8 @@ class Player:
         self.runner = runner or Runner(
             cfg.track_dir, cfg.state_dir, host=cfg.host, sandbox_id=cfg.sandbox_id,
             home=cfg.home, kubeconfig=cfg.kubeconfig, check_timeout=cfg.check_timeout,
-            allow_empty=not cfg.track,
+            allow_empty=not cfg.track, script_hosts=cfg.script_hosts or None,
+            ssh_key=cfg.ssh_key, env_file=cfg.env_file,
         )
         self.logins = LoginLimiter()
         self._lock = threading.Lock()
