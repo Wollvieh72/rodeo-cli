@@ -686,6 +686,24 @@ for ip in {vm_ips}; do
 done
 chown {STUDENT_USER}:"$SG" "$CFG"; chmod 600 "$CFG"
 """ if opts.profile.student_vm_access else ""
+    # SELinux enforcing: httpd_t (Caddy) may not read systemd's credentials (init_var_run_t, permission
+    # denied, seen live 2026-12-18). Then the owned-zone certificate goes into Caddy's own state directory
+    # (0700, the Caddy user only, a type httpd_t already reads and writes) and a drop-in points
+    # $CREDENTIALS_DIRECTORY there instead of LoadCredential; the Caddyfile stays the same.
+    dropin = "/etc/systemd/system/rodeo-player-caddy.service.d/selinux-tls.conf"
+    if opts is not None and opts.tls_pem:
+        selinux_tls = f"""if command -v getenforce >/dev/null 2>&1 && [ "$(getenforce)" = Enforcing ]; then
+  install -d -m 700 -o rodeo-player-caddy -g rodeo-player-caddy {CADDY_DATA} {CADDY_DATA}/tls
+  install -m 600 -o rodeo-player-caddy -g rodeo-player-caddy {TLS_CERT} {CADDY_DATA}/tls/cert
+  install -m 600 -o rodeo-player-caddy -g rodeo-player-caddy {TLS_KEY} {CADDY_DATA}/tls/key
+  command -v restorecon >/dev/null 2>&1 && restorecon -R {CADDY_DATA}
+  install -d -m 755 {Path(dropin).parent}
+  printf '[Service]\\nLoadCredential=\\nEnvironment=CREDENTIALS_DIRECTORY={CADDY_DATA}/tls\\n' > {dropin}
+else
+  rm -f {dropin}; rm -rf {CADDY_DATA}/tls
+fi"""
+    else:
+        selinux_tls = f"rm -f {dropin}; rm -rf {CADDY_DATA}/tls"
     return f"""set -euo pipefail
 [ "$(uname -m)" = x86_64 ] || {{ echo "player setup supports x86_64 hosts only" >&2; exit 2; }}
 {kube_check}
@@ -730,6 +748,7 @@ fi
 if command -v getenforce >/dev/null 2>&1 && [ "$(getenforce)" = Enforcing ] && command -v setsebool >/dev/null 2>&1; then
   setsebool -P httpd_can_network_connect 1
 fi
+{selinux_tls}
 systemctl daemon-reload
 systemctl enable -q rodeo-player rodeo-player-ttyd rodeo-player-caddy
 systemctl restart rodeo-player rodeo-player-ttyd rodeo-player-caddy
