@@ -321,6 +321,10 @@ def test_an_upstream_host_is_sent_upstream_and_mapped_back():
     assert "tls_server_name uplink.production.abc.rodeo.local" in uplink
     assert r"header_down Location ^https?://uplink\.production\.abc\.rodeo\.local(:443)?/ https://{hostport}/" in uplink
     assert "header_up Origin" in uplink and "header_down -X-Frame-Options" in uplink
+    # The player checks such a UI by that name (the lab host resolves it), not the ingress's default answer.
+    cfg = s.player_config(s.SetupOptions(base="1-2-3-4.sslip.io", track_ref="", profile=_ui_profile(), port=8443))
+    assert cfg["probes"]["uplink"] == "https://uplink.production.abc.rodeo.local:443/"
+    assert cfg["probes"]["rancher"] == "https://10.43.0.10:443/"
     with pytest.raises(p.ProfileError):
         p.parse("x", {"title": "T", "uis": [{"key": "a", "upstream": "10.0.0.1:443", "tab_port": 1,
                                               "upstream_host": "bad host;x"}]})
