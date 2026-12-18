@@ -138,8 +138,9 @@ class SetupOptions:
             lab = Path(self.chapters)
             if not lab.is_dir():
                 raise ValueError(f"--chapters is not a directory: {self.chapters}")
-            if not has_story(lab):
-                raise ValueError(f"{self.chapters} has no chapters: expected story/NN-<name>.md")
+            if not (has_story(lab) or is_track_dir(lab)):
+                raise ValueError(f"{self.chapters} has no chapters: expected story/NN-<name>.md "
+                                 "or a track's NN-<name>/assignment.md")
         elif self.repo:
             if not SHA_RE.match(self.track_ref):
                 raise ValueError("--track-ref must be a full 40-character commit SHA (pin the track)")
@@ -375,6 +376,10 @@ def player_config(opts: SetupOptions) -> dict:
         "auth_file": str(AUTH_FILE),
         "kubeconfig": str(PLAYER_KUBECONFIG) if opts.profile.kubeconfig else "",
         "hosts": dict(n),
+        # A track with scripts on several hosts: where each runs, with which key and environment.
+        **({"script_hosts": dict(opts.profile.script_hosts), "ssh_key": opts.profile.ssh_key}
+           if opts.profile.script_hosts else {}),
+        **({"env_file": opts.profile.env_file} if opts.profile.env_file else {}),
     }
 
 
@@ -804,6 +809,12 @@ def install_tls(bundle: str, tls_dir: Path = TLS_DIR) -> None:
         path.chmod(0o600)
 
 
+def is_track_dir(lab: Path) -> bool:
+    """True when *lab* is a track itself (NN-<name>/assignment.md, as in a track repo)."""
+    return any(d.is_dir() and re.match(r"^\d+-", d.name) and (d / "assignment.md").is_file()
+               for d in Path(lab).iterdir())
+
+
 def install_local_track(lab: Path) -> list[str]:
     """Write *lab*'s own chapters into the track directory, root-only; return the chapters.
 
@@ -813,6 +824,14 @@ def install_local_track(lab: Path) -> list[str]:
     """
     TRACK_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
     TRACK_DIR.chmod(0o700)
+    if not has_story(lab) and is_track_dir(lab):
+        # A track as it is (its own scripts and assets), copied so the player never reads the source.
+        for old in TRACK_DIR.iterdir():
+            shutil.rmtree(old) if old.is_dir() and not old.is_symlink() else old.unlink()
+        shutil.copytree(lab, TRACK_DIR, dirs_exist_ok=True, symlinks=True,
+                        ignore=shutil.ignore_patterns(".git"))
+        TRACK_DIR.chmod(0o700)   # copytree gives it the source's mode; the solve scripts stay root's
+        return sorted(d.name for d in TRACK_DIR.iterdir() if d.is_dir() and re.match(r"^\d+-", d.name))
     return build_track(lab, TRACK_DIR, lab_plan(lab))
 
 
@@ -865,8 +884,10 @@ def run_setup(opts: SetupOptions, *, sudo_user: str | None) -> dict:
 
     from .runner import Runner
 
+    prof = opts.profile
     runner = Runner(track_root(opts), STATE_DIR, sandbox_id=opts.sandbox_id,
-                    allow_empty=not (opts.repo or opts.chapters))
+                    allow_empty=not (opts.repo or opts.chapters), script_hosts=prof.script_hosts or None,
+                    ssh_key=prof.ssh_key, env_file=prof.env_file)
     seeded = []
     for key, value in lab_passwords(sudo_user, opts.profile.variables).items():
         runner.set_variable(key, value)
@@ -874,6 +895,10 @@ def run_setup(opts: SetupOptions, *, sudo_user: str | None) -> dict:
     for key, value in resolve_values(opts.profile.values, opts.names).items():
         runner.set_variable(key, value)
         seeded.append(key)
+    host_vars_problem = ""
+    if prof.host_variables:
+        found, host_vars_problem = runner.import_host_variables(prof.host_variables)
+        seeded += found
     n = opts.names
     return {
         "access_url": f"https://{n['player']}/enter?t={access.token}",
@@ -882,6 +907,8 @@ def run_setup(opts: SetupOptions, *, sudo_user: str | None) -> dict:
         "uis": [{"key": ui.key, "label": ui.label, "url": f"https://{n[ui.key]}/"} for ui in opts.profile.uis],
         "ca_root": "" if opts.tls_pem else str(CA_ROOT),
         "variables_seeded": seeded,
+        **({"variables_missing": [k for k in prof.host_variables if k not in seeded]} if prof.host_variables else {}),
+        **({"host_variables_problem": host_vars_problem} if host_vars_problem else {}),
         "chapters": len(runner.chapters),
         "credentials": len(opts.profile.credentials),
         "vm_access": {parts[1]: parts[2] for parts in (line.split() for line in res.stdout.splitlines())

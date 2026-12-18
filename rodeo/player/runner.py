@@ -608,6 +608,35 @@ class Runner:
             timed_out = True
         return code, out, timed_out, took
 
+    def import_host_variables(self, keys: list[str] | tuple[str, ...]) -> tuple[list[str], str]:
+        """Take each of *keys* that no chapter script has set yet from the hosts' environment
+        (with the env_file read), host by host in script_hosts order: a later host's value wins.
+        Returns the keys now set and the output of a host that failed ("" when none did)."""
+        want = [k for k in keys if k not in self.variables()]
+        bad = [k for k in want if not re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", k)]
+        if bad:
+            raise ValueError(f"invalid variable names: {bad}")
+        if not want:
+            return [], ""
+        script = self.state_dir / "import-host-variables.sh"
+        script.write_text("#!/bin/bash\nfor k in " + " ".join(want) + "; do\n"
+                          '  v=$(printenv "$k") && [ -n "$v" ] && agent variable set "$k" "$v"\n'
+                          "done\ntrue\n")
+        script.chmod(0o700)
+        problem = ""
+        try:
+            for host, where in self.script_hosts.items():
+                if where == LOCAL:
+                    code, out, _, _ = self._run_local(script, self.state_dir, self.check_timeout)
+                else:
+                    code, out, _, _ = self._run_remote(where, script, self.check_timeout)
+                if code != 0 and not problem:
+                    problem = f"[{host}] exit {code}: {out.decode(errors='replace').strip()[-400:]}"
+        finally:
+            script.unlink(missing_ok=True)
+        have = self.variables()
+        return [k for k in want if k in have], problem
+
     def run_script(self, index: int, kind: str) -> ScriptResult | None:
         """Run one chapter script on each of its hosts in order (a failure stops there), or return
         None when the chapter has none."""

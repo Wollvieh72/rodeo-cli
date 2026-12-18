@@ -126,6 +126,13 @@ class PlayerProfile:
     # Literal text in the chapters -> text, e.g. a sandbox host name in a command the student runs
     # on a lab VM. The replacement may use {ui:<key>} / {ui_host:<key>} like values.
     replace: dict[str, str] = field(default_factory=dict)
+    # A track with scripts for several hosts (<kind>-<host> per host): track host -> "local" or
+    # "[user@]address" over SSH with ssh_key; env_file is read on each host before a script runs.
+    script_hosts: dict[str, str] = field(default_factory=dict)
+    ssh_key: str = ""
+    env_file: str = ""
+    # Track variables setup takes from the hosts' environment (after env_file), for the chapters' text.
+    host_variables: tuple[str, ...] = ()
 
     def ui(self, key: str) -> PlayerUI | None:
         return next((u for u in self.uis if u.key == key), None)
@@ -221,6 +228,21 @@ class PlayerProfile:
             for _kind, key in _UI_REF_RE.findall(new):
                 if key not in keys:
                     raise ProfileError(f"{where}: replace names UI {key!r}, which this profile does not have")
+        if self.script_hosts:
+            from .runner import check_script_hosts
+
+            try:
+                check_script_hosts(self.script_hosts)
+            except ValueError as exc:
+                raise ProfileError(f"{where}: {exc}") from exc
+        for name, path in (("ssh_key", self.ssh_key), ("env_file", self.env_file)):
+            if path and not (path.startswith("/") and re.match(r"^[A-Za-z0-9_./-]+$", path) and ".." not in path):
+                raise ProfileError(f"{where}: {name} is an absolute path on the lab host, got {path!r}")
+        if self.ssh_key and not self.script_hosts:
+            raise ProfileError(f"{where}: ssh_key is for script_hosts, which this profile does not have")
+        for key in self.host_variables:
+            if not _VAR_RE.match(key):
+                raise ProfileError(f"{where}: host_variables lists track variable names, got {key!r}")
 
 
 def key_ok(key: str) -> bool:
@@ -296,6 +318,11 @@ def parse(name: str, raw: Any) -> PlayerProfile:
         track_path=str(raw.get("track_path") or "").strip("/"),
         values={str(k): str(v) for k, v in values.items()},
         replace={str(k): str(v) for k, v in replacements.items()},
+        script_hosts={str(k): str(v) for k, v in (raw.get("script_hosts") or {}).items()}
+        if isinstance(raw.get("script_hosts") or {}, dict) else {"": ""},
+        ssh_key=str(raw.get("ssh_key") or ""),
+        env_file=str(raw.get("env_file") or ""),
+        host_variables=tuple(str(x) for x in (raw.get("host_variables") or [])),
     )
     profile.validate()
     return profile

@@ -189,3 +189,80 @@ def test_player_config_takes_the_new_keys(tmp_path):
                                 "script_hosts": {"ops": "-oProxyCommand=x"}}))
     with pytest.raises(ValueError):
         load_config(conf)
+
+
+# ---- the profile, setup and the host variables ------------------------------------------------
+
+def _profile_raw(**extra) -> dict:
+    return {"title": "Three hosts", "uis": [{"key": "rancher", "upstream": "127.0.0.1:443", "tab_port": 443}],
+            **extra}
+
+
+def test_profile_takes_script_hosts_ssh_key_env_file_and_host_variables():
+    from rodeo.player import profile as p
+
+    prof = p.parse("rancher", _profile_raw(script_hosts={"manager": "local", "ops": "root@ops"},
+                                            ssh_key="/root/.ssh/id_ed25519",
+                                            env_file="/etc/profile.d/instruqt-rodeo.sh",
+                                            host_variables=["APPCO_USER", "RANCHER_ADMIN"]))
+    assert list(prof.script_hosts) == ["manager", "ops"]
+    assert prof.host_variables == ("APPCO_USER", "RANCHER_ADMIN")
+    for bad in ({"script_hosts": {"ops": "-oProxyCommand=x"}}, {"script_hosts": ["ops"]},
+                {"env_file": "relative/x.sh"}, {"env_file": "/etc/../shadow"},
+                {"ssh_key": "/root/.ssh/k"},                      # a key without script_hosts
+                {"host_variables": ["not-a-name"]}):
+        with pytest.raises(p.ProfileError):
+            p.parse("rancher", _profile_raw(**bad))
+
+
+def test_setup_writes_them_into_a_config_the_server_takes(tmp_path):
+    from rodeo.player import profile as p
+    from rodeo.player import setup as s
+    from rodeo.player.server import PlayerConfig
+
+    prof = p.parse("rancher", _profile_raw(script_hosts=HOSTS, ssh_key="/root/.ssh/id_ed25519",
+                                            env_file="/etc/profile.d/instruqt-rodeo.sh"))
+    cfg = s.player_config(s.SetupOptions(base="1-2-3-4.sslip.io", track_ref="", profile=prof))
+    assert cfg["script_hosts"] == HOSTS and cfg["env_file"] == "/etc/profile.d/instruqt-rodeo.sh"
+    PlayerConfig(**cfg)
+    # A profile without them writes none (one host, as before).
+    plain = s.player_config(s.SetupOptions(base="1-2-3-4.sslip.io", track_ref="", profile=p.parse("x", _profile_raw())))
+    assert "script_hosts" not in plain and "env_file" not in plain
+
+
+def test_chapters_takes_a_track_folder_as_it_is(tmp_path, monkeypatch):
+    from rodeo.player import setup as s
+
+    src = tmp_path / "dist"
+    _chapter(src, "01-one", {"setup-manager": "true"})
+    _chapter(src, "02-two", {"check-production": "true"})
+    (src / "assets").mkdir()
+    (src / "assets" / "a.png").write_bytes(b"png")
+    (src / ".git").mkdir()
+    track = tmp_path / "var" / "track"
+    track.mkdir(parents=True)
+    (track / "stale-from-before").write_text("x")
+    monkeypatch.setattr(s, "TRACK_DIR", track)
+    assert s.is_track_dir(src) and not s.is_track_dir(tmp_path)
+    assert s.install_local_track(src) == ["01-one", "02-two"]
+    assert (track / "assets" / "a.png").read_bytes() == b"png"
+    assert not (track / ".git").exists() and not (track / "stale-from-before").exists()
+    assert oct(track.stat().st_mode & 0o777) == "0o700"
+    s.SetupOptions(base="1-2-3-4.sslip.io", track_ref="", chapters=str(src)).validate()
+
+
+def test_host_variables_come_from_each_hosts_environment(tmp_path, fake_ssh):
+    env = tmp_path / "env.sh"
+    env.write_text('export RANCHER_ADMIN="admin"\nexport APPCO_USER="user@example.com"\nexport EMPTY=""\n')
+    track = tmp_path / "track"
+    _chapter(track, "01-one", {"setup-manager": "true"})
+    r = _runner(track, tmp_path, fake_ssh, env_file=str(env))
+    r.set_variable("RANCHER_ADMIN", "set-by-profile")
+    found, problem = r.import_host_variables(["RANCHER_ADMIN", "APPCO_USER", "EMPTY", "MISSING"])
+    assert problem == ""
+    assert found == ["APPCO_USER"]
+    assert r.variables()["RANCHER_ADMIN"] == "set-by-profile"   # what is set already stays
+    assert r.variables()["APPCO_USER"] == "user@example.com"
+    assert not list((tmp_path / "state").glob("import-host-variables*"))
+    with pytest.raises(ValueError):
+        r.import_host_variables(["X; rm -rf /"])
