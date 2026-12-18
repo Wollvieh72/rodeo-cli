@@ -401,6 +401,7 @@ def player_config(opts: SetupOptions) -> dict:
         **({"script_hosts": dict(opts.profile.script_hosts), "ssh_key": opts.profile.ssh_key}
            if opts.profile.script_hosts else {}),
         **({"env_file": opts.profile.env_file} if opts.profile.env_file else {}),
+        **({"terminal_hosts": list(opts.profile.script_hosts)} if opts.profile.root_terminals else {}),
     }
 
 
@@ -438,7 +439,50 @@ WantedBy=multi-user.target
 """
 
 
+TERMINAL_CMD = "/usr/local/bin/rodeo-player-terminal"
+
+
+def terminal_script(opts: SetupOptions) -> str:
+    """The root_terminals shell: a login shell on the script host the tab names (?arg=<host>),
+    locally or over SSH; any other name is refused. Empty: the first local host."""
+    prof = opts.profile
+    key = f" -i {shlex.quote(prof.ssh_key)}" if prof.ssh_key else ""
+    cases = []
+    for host, where in prof.script_hosts.items():
+        if where == "local":
+            cmd = "cd /root && exec /bin/bash -l"
+        else:
+            cmd = (f"exec ssh -tt{key} -o StrictHostKeyChecking=accept-new "
+                   f"-o UserKnownHostsFile={STATE_DIR}/known_hosts -o LogLevel=ERROR {shlex.quote(where)}")
+        cases.append(f"  {host}) {cmd} ;;")
+    first_local = next((h for h, w in prof.script_hosts.items() if w == "local"), "")
+    return f"""#!/bin/bash
+# rodeo lab player: one terminal tab per lab host (written by rodeo player setup).
+[ $# -le 1 ] || {{ echo "one host, please"; exit 2; }}
+host=${{1:-{first_local}}}
+case "$host" in
+{chr(10).join(cases)}
+  *) echo "no terminal for host '$host'"; sleep 5; exit 2 ;;
+esac
+"""
+
+
 def ttyd_unit(opts: SetupOptions | None = None) -> str:
+    if opts is not None and opts.profile.root_terminals:
+        return f"""[Unit]
+Description=rodeo lab player terminal (ttyd, a root shell per lab host, loopback)
+After=network-online.target
+
+[Service]
+WorkingDirectory=/root
+Environment=HOME=/root TERM=xterm-256color
+# --url-arg: the tab names its host (?arg=<host>); {TERMINAL_CMD} takes only the lab's hosts.
+ExecStart=/usr/local/bin/ttyd --interface lo --port {TTYD_PORT} --base-path /terminal --writable --url-arg -t disableLeaveAlert=true {TERMINAL_CMD}
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
+"""
     libvirt = (" LIBVIRT_DEFAULT_URI=qemu:///system"
                if opts is not None and opts.profile.student_libvirt else "")
     # sudo needs new privileges: only labs whose guide runs rodeo commands as root.
@@ -502,11 +546,15 @@ def install_script(opts: SetupOptions, rodeo_bin: str, lab_user: str | None = No
         "/etc/systemd/system/rodeo-player.service": player_unit(rodeo_bin),
         "/etc/systemd/system/rodeo-player-ttyd.service": ttyd_unit(opts),
         "/etc/systemd/system/rodeo-player-caddy.service": caddy_unit(opts),
+        **({TERMINAL_CMD: terminal_script(opts)} if opts.profile.root_terminals else {}),
     }
     writes = "\n".join(
         f"cat > {q(path)} <<'RODEO_PLAYER_EOF'\n{body}RODEO_PLAYER_EOF" for path, body in files.items()
     )
     home = f"/home/{STUDENT_USER}"
+    term_chmod = f"; chmod 755 {TERMINAL_CMD}" if opts.profile.root_terminals else ""
+    opening = "--add-service=https" if opts.port == 443 else f"--add-port={opts.port}/tcp"
+    firewall = f"firewall-cmd -q {opening} && firewall-cmd -q --permanent {opening}"
     kube = opts.profile.kubeconfig
     kube_check = (f'[ -s {PLAYER_KUBECONFIG} ] || {{ echo "{PLAYER_KUBECONFIG} missing: has rodeo up finished?" >&2; exit 2; }}'
                   if kube else "")
@@ -654,7 +702,7 @@ usermod -a -G {STUDENT_GROUP} {STUDENT_USER}{kube_copy}
 if runuser -u {STUDENT_USER} -- test -r /root/.ssh/id_ed25519; then echo "student can read the rodeo key" >&2; exit 3; fi
 {key_copy}{libvirt}{vm_access}{sudo}
 {writes}
-chmod 644 {CONFIG} {CADDYFILE}
+chmod 644 {CONFIG} {CADDYFILE}{term_chmod}
 export CREDENTIALS_DIRECTORY={TLS_DIR}   # what systemd gives the unit (owned-zone TLS)
 /usr/local/bin/caddy validate --config {CADDYFILE} --adapter caddyfile >/dev/null 2>&1 \\
   || {{ /usr/local/bin/caddy validate --config {CADDYFILE} --adapter caddyfile; exit 1; }}
@@ -664,8 +712,7 @@ unset CREDENTIALS_DIRECTORY
 # back in front of rodeo's DNAT accept and silently breaks the lab's own
 # :8443/:30002 access (seen live 2026-11-25; rodeo's finalise re-asserts it).
 if systemctl is-active -q firewalld; then
-  {"firewall-cmd -q --add-service=https && firewall-cmd -q --permanent --add-service=https" if opts.port == 443 else
-   f"firewall-cmd -q --add-port={opts.port}/tcp && firewall-cmd -q --permanent --add-port={opts.port}/tcp"}
+  {firewall}
 fi
 systemctl daemon-reload
 systemctl enable -q rodeo-player rodeo-player-ttyd rodeo-player-caddy

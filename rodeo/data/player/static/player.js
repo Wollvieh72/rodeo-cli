@@ -239,7 +239,12 @@
   // The terminal tab is ttyd on this same origin, so its xterm can take the
   // text as a paste (bracketed when the shell asks for it). No Enter is sent.
   // Anything else (another origin, terminal not loaded): copy instead.
-  function terminalTab() { return (state.tabsNow || []).find((t) => t.type === "terminal" && t.url); }
+  // With a terminal per lab host: the one shown now, else the last one shown, else the first.
+  let lastTerminal = null;
+  function terminalTab() {
+    const tabs = (state.tabsNow || []).filter((t) => t.type === "terminal" && t.url);
+    return tabs.find((t) => t.index === activeTab) || tabs.find((t) => t.url === lastTerminal) || tabs[0];
+  }
   function pasteToTerminal(t, node) {
     const tab = terminalTab();
     if (!tab) { copyText(t, node); return; }
@@ -309,6 +314,7 @@
       b.classList.toggle("active", on); b.setAttribute("aria-selected", on);
     });
     const tab = tabs[i], want = tab && tab.url;
+    if (tab && tab.type === "terminal" && want) lastTerminal = want;
     $("popTab").hidden = $("reloadTab").hidden = !want;
     if (want) $("popTab").href = want;
     // Load a tab the first time it is shown: product UIs are heavy.

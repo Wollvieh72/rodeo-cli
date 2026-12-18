@@ -148,6 +148,8 @@ class PlayerConfig:
     lab_tabs: list[dict[str, Any]] = field(default_factory=list)
     # A track with scripts for several hosts: track host name -> "local" (this host) or "[user@]address"
     # over SSH, in run order. Empty: only ``host``, locally, as before.
+    # Terminal tabs that name one of these hosts open a shell there (the profile's root_terminals).
+    terminal_hosts: list[str] = field(default_factory=list)
     public_port: int = 443   # the HTTPS port of the player and its UIs, when not 443
     script_hosts: dict[str, str] = field(default_factory=dict)
     ssh_key: str = ""        # private key for script_hosts over SSH ("" = ssh's default)
@@ -319,6 +321,8 @@ class Player:
         for i, t in enumerate(self._tab_list(index)):
             if t.type == "terminal":
                 url = self.cfg.terminal_url
+                if t.hostname in self.cfg.terminal_hosts:
+                    url += f"?arg={urllib.parse.quote(t.hostname)}"
             else:
                 url = self._tab_url(t)
                 # The track's tab path (e.g. a Gitea repo page), on the same UI name.
