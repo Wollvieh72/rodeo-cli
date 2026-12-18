@@ -69,9 +69,12 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args[:2] == ["variable", "get"] and len(args) == 3:
             values = read_vars(path)
-            if args[2] not in values:
+            # Not set by a chapter script: the script's environment (e.g. the player's env_file,
+            # where the track's own setup left its values on the host).
+            value = values.get(args[2], os.environ.get(args[2]) if _KEY.match(args[2]) else None)
+            if value is None:
                 return 1
-            print(values[args[2]])
+            print(value)
             return 0
     except ValueError as exc:
         print(f"agent: {exc}", file=sys.stderr)

@@ -185,7 +185,8 @@ def test_cmd(config_path: str, keep_going: bool, expect_path: str | None) -> Non
     cfg = load_config(config_path)
     runner = Runner(cfg.track_dir, Path(cfg.state_dir).parent / "test-state", host=cfg.host,
                     sandbox_id=cfg.sandbox_id, home=cfg.home, kubeconfig=cfg.kubeconfig,
-                    check_timeout=cfg.check_timeout)
+                    check_timeout=cfg.check_timeout, script_hosts=getattr(cfg, "script_hosts", None) or None,
+                    ssh_key=getattr(cfg, "ssh_key", ""), env_file=getattr(cfg, "env_file", ""))
     # Same variables the player renders with (seeded passwords, agent sets).
     from ..player import agent
 

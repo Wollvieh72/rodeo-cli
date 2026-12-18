@@ -16,6 +16,21 @@ suse-virt-rodeo). The runner uses them like this:
   Then the target's setup;
 - going back runs nothing.
 
+Several hosts (``script_hosts`` in the player config): a track host name ->
+``local`` (the player's own host) or ``[user@]address`` reached over SSH.
+The runner then takes ``<kind>-<host>`` for each of them and runs them one
+after the other, in that order, for one button; a failing one stops there
+(the track's own platform starts them in parallel). A remote script gets the same
+environment as a local one and, sent along with it, the ``agent`` shim,
+``fail-message`` and the current agent variables; what it sets comes back.
+So ``agent variable set`` on one host and ``get`` on another work as in
+the track's own platform. ``env_file`` (optional): a shell file of ``KEY=value`` /
+``export KEY=value`` lines read on the script's host when it starts (e.g.
+the values the track's platform sets in the sandbox); the runner's own variables win.
+``agent variable get`` falls back to that environment for a key no script
+has set. ``fail-message TEXT`` prints TEXT and exits 1, as the tracks expect, so
+under ``set -e`` the check stops with that message.
+
 Scripts run as a subprocess in their chapter directory with a wiped
 environment: PATH (the ``agent`` shim first), HOME, KUBECONFIG and the vars
 file location. Output is captured with a size cap and returned to the
@@ -36,6 +51,8 @@ import signal
 import subprocess
 import sys
 import time
+import base64
+import shlex
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -50,6 +67,66 @@ CHECK_TIMEOUT_RANGE = (10, 3600)
 SCRIPT_TIMEOUT = 1800       # setup / solve / cleanup
 OUTPUT_CAP = 64 * 1024
 SYSTEM_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+LOCAL = "local"                       # script_hosts value: the player's own host
+HOST_NAME = re.compile(r"^[a-z0-9][a-z0-9-]*$")
+SSH_TARGET = re.compile(r"^(?:[A-Za-z0-9_][A-Za-z0-9_.-]*@)?[A-Za-z0-9][A-Za-z0-9_.:-]*$")
+VARS_MARK = "@@RODEO-PLAYER-VARS@@"   # a remote run's last line: its agent variables
+REMOTE_GRACE = 30                     # seconds the local side waits beyond the remote timeout
+
+# fail-message as the tracks expect it: the message is the check's feedback, exit 1 fails the check.
+FAIL_MESSAGE = '#!/bin/sh\nprintf \'%s\\n\' "$*"\nexit 1\n'
+
+# Read the env_file (if any) on the script's host, then put the runner's own variables back on top.
+ENV_WRAPPER = (
+    'f=$1; shift; keep_path=$PATH keep_home=$HOME keep_vars=${RODEO_PLAYER_VARS-} keep_kc=${KUBECONFIG-}; '
+    'if [ -n "$f" ] && [ -r "$f" ]; then set -a; . "$f" >/dev/null 2>&1; set +a; fi; '
+    'export PATH="$keep_path" HOME="$keep_home"; '
+    '[ -n "$keep_vars" ] && export RODEO_PLAYER_VARS="$keep_vars"; '
+    '[ -n "$keep_kc" ] && export KUBECONFIG="$keep_kc"; '
+    'exec "$@"'
+)
+
+# The agent shim on a remote host: POSIX sh, no Python there. Variables are "KEY=<base64 value>" lines.
+REMOTE_AGENT = r"""#!/bin/sh
+f="$RODEO_PLAYER_VARS"
+bad() { echo "agent: $1" >&2; exit 2; }
+okkey() { printf '%s' "$1" | grep -Eq '^[A-Za-z_][A-Za-z0-9_]*$' || bad "invalid variable name '$1'"; }
+if [ "$1" = variable ] && [ "$2" = set ] && [ $# -eq 4 ]; then
+  okkey "$3"
+  v=$(printf '%s' "$4" | base64 | tr -d '
+')
+  { grep -v "^$3=" "$f" 2>/dev/null; printf '%s=%s
+' "$3" "$v"; } > "$f.new" && mv "$f.new" "$f"
+  exit 0
+fi
+if [ "$1" = variable ] && [ "$2" = get ] && [ $# -eq 3 ]; then
+  okkey "$3"
+  line=$(grep "^$3=" "$f" 2>/dev/null | tail -n 1)
+  if [ -n "$line" ]; then printf '%s' "${line#*=}" | base64 -d; printf '
+'; exit 0; fi
+  printenv "$3" || exit 1
+  exit 0
+fi
+bad "unsupported command '$*' (usage: agent variable set KEY VALUE | agent variable get KEY)"
+"""
+
+
+def _b64(data: bytes | str) -> str:
+    return base64.b64encode(data.encode() if isinstance(data, str) else data).decode()
+
+
+def check_script_hosts(hosts: dict) -> dict[str, str]:
+    """``{track host name: "local" | "[user@]address"}``, in run order. Raises ValueError."""
+    if not isinstance(hosts, dict) or not hosts:
+        raise ValueError("script_hosts must map track host names to 'local' or '[user@]address'")
+    out = {}
+    for name, where in hosts.items():
+        if not isinstance(name, str) or not HOST_NAME.match(name):
+            raise ValueError(f"script_hosts: invalid host name {name!r}")
+        if not isinstance(where, str) or not (where == LOCAL or SSH_TARGET.match(where)):
+            raise ValueError(f"script_hosts.{name}: {where!r} is neither 'local' nor '[user@]address'")
+        out[name] = where
+    return out
 
 
 def check_timeout_ok(value: object) -> int:
@@ -93,7 +170,8 @@ class Chapter:
     tabs: tuple[Tab, ...]
     body: str
     path: Path
-    scripts: dict[str, Path] = field(default_factory=dict)
+    # kind -> ((track host, script), ...) in the run order of the hosts
+    scripts: dict[str, tuple[tuple[str, Path], ...]] = field(default_factory=dict)
     teaser: str = ""       # front matter: one-line mission (track markup)
     difficulty: str = ""   # front matter: basic / intermediate / advanced
 
@@ -109,6 +187,7 @@ class ScriptResult:
     output: str
     duration: float
     timed_out: bool = False
+    host: str = ""          # track host(s) it ran on, "a+b" for several
 
     @property
     def ok(self) -> bool:
@@ -178,16 +257,21 @@ def _tabs(meta: dict) -> tuple[Tab, ...]:
 
 
 def load_track(track_dir: Path | str, host: str = DEFAULT_HOST, *,
-               allow_empty: bool = False) -> list[Chapter]:
-    """Chapters in directory-name order, with the scripts present for ``host``.
-    ``allow_empty``: a lab without a track (no chapters) is fine."""
+               allow_empty: bool = False, hosts: list[str] | None = None) -> list[Chapter]:
+    """Chapters in directory-name order, with the scripts present for ``host`` (or for each of
+    ``hosts``, in that order). ``allow_empty``: a lab without a track (no chapters) is fine."""
     root = Path(track_dir)
+    names = list(hosts) if hosts else [host]
     chapters: list[Chapter] = []
     dirs = sorted(d for d in root.iterdir() if d.is_dir() and CHAPTER_DIR.match(d.name)
                   and (d / "assignment.md").is_file())
     for i, d in enumerate(dirs):
         meta, body = parse_assignment((d / "assignment.md").read_text())
-        scripts = {k: d / f"{k}-{host}" for k in SCRIPT_KINDS if (d / f"{k}-{host}").is_file()}
+        scripts = {}
+        for k in SCRIPT_KINDS:
+            found = tuple((h, d / f"{k}-{h}") for h in names if (d / f"{k}-{h}").is_file())
+            if found:
+                scripts[k] = found
         chapters.append(Chapter(
             index=i,
             dirname=d.name,
@@ -325,8 +409,16 @@ class Runner:
         output_cap: int = OUTPUT_CAP,
         system_path: str = SYSTEM_PATH,
         allow_empty: bool = False,
+        script_hosts: dict[str, str] | None = None,
+        ssh_key: str = "",
+        env_file: str = "",
+        ssh_command: tuple[str, ...] = ("ssh",),
     ) -> None:
-        self.chapters = load_track(track_dir, host, allow_empty=allow_empty)
+        self.script_hosts = check_script_hosts(script_hosts) if script_hosts else {host: LOCAL}
+        self.ssh_key = ssh_key
+        self.env_file = env_file
+        self.ssh_command = tuple(ssh_command)   # tests swap in a stand-in
+        self.chapters = load_track(track_dir, host, allow_empty=allow_empty, hosts=list(self.script_hosts))
         self.state_dir = Path(state_dir)
         self.state_dir.mkdir(parents=True, exist_ok=True)
         os.chmod(self.state_dir, 0o700)
@@ -409,6 +501,9 @@ class Runner:
         shim = bin_dir / "agent"
         shim.write_text(f'#!/bin/sh\nexec "{sys.executable}" -I "{Path(_agent.__file__).resolve()}" "$@"\n')
         shim.chmod(0o755)
+        fail = bin_dir / "fail-message"
+        fail.write_text(FAIL_MESSAGE)
+        fail.chmod(0o755)
         return bin_dir
 
     def script_env(self, *, with_agent: bool = True) -> dict[str, str]:
@@ -423,15 +518,21 @@ class Runner:
     def run_command(self, argv: list[str], *, cwd: Path, timeout: float,
                     with_agent: bool = True) -> tuple[int, str, bool, float]:
         """Run ``argv`` in its own process group; kill the group on timeout."""
+        code, out, timed_out, took = self._popen(argv, cwd=cwd, env=self.script_env(with_agent=with_agent),
+                                                 timeout=timeout)
+        return code, _cap(out, self.output_cap), timed_out, took
+
+    def _popen(self, argv: list[str], *, cwd: Path, env: dict[str, str], timeout: float,
+               stdin: bytes | None = None) -> tuple[int, bytes, bool, float]:
         start = time.monotonic()
         proc = subprocess.Popen(
-            argv, cwd=cwd, env=self.script_env(with_agent=with_agent),
-            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            start_new_session=True,
+            argv, cwd=cwd, env=env,
+            stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True,
         )
         timed_out = False
         try:
-            out, _ = proc.communicate(timeout=timeout)
+            out, _ = proc.communicate(input=stdin, timeout=timeout)
         except subprocess.TimeoutExpired:
             timed_out = True
             try:
@@ -440,26 +541,107 @@ class Runner:
                 pass
             out, _ = proc.communicate()
         code = proc.returncode if not timed_out else -signal.SIGKILL
-        return code, _cap(out or b"", self.output_cap), timed_out, time.monotonic() - start
+        return code, out or b"", timed_out, time.monotonic() - start
+
+    def _run_local(self, script: Path, cwd: Path, timeout: float) -> tuple[int, bytes, bool, float]:
+        argv = [str(script)] if os.access(script, os.X_OK) else ["/bin/bash", str(script)]
+        if self.env_file:
+            argv = ["/bin/bash", "-c", ENV_WRAPPER, "rodeo-script", self.env_file, *argv]
+        return self._popen(argv, cwd=cwd, env=self.script_env(), timeout=timeout)
+
+    def remote_program(self, script: bytes, timeout: float) -> str:
+        """The bash program a remote host runs from stdin: shim, fail-message, variables, the script under
+        the same environment as a local one, then its variables as the last line."""
+        vars_lines = "".join(f"{k}={_b64(v)}\n" for k, v in sorted(self.variables().items()))
+        env = [f"PATH=\"$T/bin\":{shlex.quote(self.system_path)}", f"HOME={shlex.quote(self.home)}",
+               "LANG=C.UTF-8", f"{_agent.ENV_VARS_FILE}=\"$T/vars\""]
+        if self.kubeconfig:
+            env.append(f"KUBECONFIG={shlex.quote(self.kubeconfig)}")
+        put = lambda data, dest: f"printf %s {_b64(data)} | base64 -d > {dest}"  # noqa: E731
+        return "\n".join([
+            "set -u",
+            "T=$(mktemp -d /tmp/rodeo-player.XXXXXX) || exit 97",
+            "trap 'rm -rf \"$T\"' EXIT",
+            "mkdir \"$T/bin\" && chmod 700 \"$T\"",
+            put(REMOTE_AGENT, '"$T/bin/agent"'),
+            put(FAIL_MESSAGE, '"$T/bin/fail-message"'),
+            put(script, '"$T/script"'),
+            put(vars_lines, '"$T/vars"'),
+            "chmod 700 \"$T/bin/agent\" \"$T/bin/fail-message\" \"$T/script\"",
+            f"cd {shlex.quote(self.home)} 2>/dev/null || cd /",
+            f"env -i {' '.join(env)} timeout -s KILL {int(timeout)} /bin/bash -c {shlex.quote(ENV_WRAPPER)} "
+            f"rodeo-script {shlex.quote(self.env_file)} /bin/bash \"$T/script\" </dev/null 2>&1",
+            "rc=$?",
+            f"printf '\\n%s' {VARS_MARK}; base64 < \"$T/vars\" | tr -d '\\n'; printf '\\n'",
+            "exit $rc",
+            "",
+        ])
+
+    def _ssh_argv(self, target: str) -> list[str]:
+        argv = [*self.ssh_command, "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=30",
+                "-o", "StrictHostKeyChecking=accept-new", "-o", f"UserKnownHostsFile={self.state_dir / 'known_hosts'}",
+                "-o", "LogLevel=ERROR"]
+        if self.ssh_key:
+            argv += ["-i", self.ssh_key]
+        return [*argv, target, "bash -s"]
+
+    def _run_remote(self, target: str, script: Path, timeout: float) -> tuple[int, bytes, bool, float]:
+        program = self.remote_program(script.read_bytes(), timeout).encode()
+        code, out, timed_out, took = self._popen(self._ssh_argv(target), cwd=self.state_dir, env=self.script_env(),
+                                                 timeout=timeout + REMOTE_GRACE, stdin=program)
+        mark = out.rfind(b"\n" + VARS_MARK.encode())
+        if mark >= 0:
+            tail = out[mark + len(VARS_MARK) + 1:].strip()
+            out = out[:mark]
+            try:
+                values = {}
+                for line in base64.b64decode(tail).decode().splitlines():
+                    if "=" in line:
+                        k, v = line.split("=", 1)
+                        values[k] = base64.b64decode(v).decode()
+                _agent.write_vars(self.vars_file, values)
+            except (ValueError, UnicodeDecodeError):
+                out += b"\n[rodeo player] the agent variables did not come back from the host\n"
+        elif not timed_out and code == 255:
+            out += f"\n[rodeo player] no SSH connection to {target}\n".encode()
+        if code == 128 + signal.SIGKILL and took >= timeout - 1:   # the remote timeout killed it
+            timed_out = True
+        return code, out, timed_out, took
 
     def run_script(self, index: int, kind: str) -> ScriptResult | None:
-        """Run one chapter script, or return None when the chapter has none."""
+        """Run one chapter script on each of its hosts in order (a failure stops there), or return
+        None when the chapter has none."""
         ch = self.chapters[index]
-        script = ch.scripts.get(kind)
-        if script is None:
+        scripts = ch.scripts.get(kind)
+        if not scripts:
             return None
         timeout = self.check_timeout if kind == "check" else self.script_timeout
-        argv = [str(script)] if os.access(script, os.X_OK) else ["/bin/bash", str(script)]
-        code, out, timed_out, took = self.run_command(argv, cwd=ch.path, timeout=timeout)
-        if timed_out:
-            out += f"\n[rodeo player] {kind} timed out after {timeout:g}s and was killed\n"
-        result = ScriptResult(index, kind, code, out, took, timed_out)
+        several = len(scripts) > 1
+        parts, code, timed_out, took, ran = [], 0, False, 0.0, []
+        for host, script in scripts:
+            where = self.script_hosts.get(host, LOCAL)
+            if where == LOCAL:
+                c, out, t, d = self._run_local(script, ch.path, timeout)
+            else:
+                c, out, t, d = self._run_remote(where, script, timeout)
+            text = out.decode(errors="replace")
+            if t:
+                text += f"\n[rodeo player] {kind}-{host} timed out after {timeout:g}s and was killed\n"
+            parts.append(f"[{host}]\n{text}" if several else text)
+            code, timed_out, took = c, t, took + d
+            ran.append(host)
+            if c != 0 or t:
+                break
+        out = _cap("\n".join(parts).encode(), self.output_cap)
+        result = ScriptResult(index, kind, code, out, took, timed_out, "+".join(ran))
         self._record(result)
         return result
 
     def _record(self, r: ScriptResult) -> None:
         line = {"ts": time.time(), "chapter": self.chapters[r.chapter].dirname, "kind": r.kind,
                 "exit": r.exit_code, "timed_out": r.timed_out, "seconds": round(r.duration, 2)}
+        if r.host:
+            line["host"] = r.host
         with open(self.state_dir / "history.jsonl", "a") as fh:
             fh.write(json.dumps(line) + "\n")
 
