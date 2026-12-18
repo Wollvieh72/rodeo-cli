@@ -367,6 +367,15 @@ def track_root(opts: SetupOptions) -> Path:
     return TRACK_DIR / opts.profile.track_path if opts.repo and opts.profile.track_path else TRACK_DIR
 
 
+def probe_url(ui) -> str:
+    """Where the player checks that a UI answers: its upstream, or, for one behind an ingress that routes by
+    name, that name at the upstream's port (the lab host resolves it), so the probe reaches that app and not
+    the ingress's default answer."""
+    if ui.upstream_host:
+        return f"{ui.scheme}://{ui.upstream_host}:{ui.upstream.rsplit(':', 1)[1]}/"
+    return f"{ui.scheme}://{ui.upstream}/"
+
+
 def player_config(opts: SetupOptions) -> dict:
     n = opts.names
     return {
@@ -384,10 +393,8 @@ def player_config(opts: SetupOptions) -> dict:
         "check_timeout": opts.check_timeout,
         # Health probes go straight to the upstreams Caddy proxies, not the
         # public names (those sit behind the lab login).
-        "probes": {**{str(ui.tab_port): f"{ui.scheme}://{ui.upstream}/"
-                      for ui in opts.profile.uis if ui.lobby},
-                   **{ui.tab_hostname: f"{ui.scheme}://{ui.upstream}/"
-                      for ui in opts.profile.uis if ui.lobby and ui.tab_hostname},
+        "probes": {**{str(ui.tab_port): probe_url(ui) for ui in opts.profile.uis if ui.lobby},
+                   **{ui.tab_hostname: probe_url(ui) for ui in opts.profile.uis if ui.lobby and ui.tab_hostname},
                    "terminal": f"http://127.0.0.1:{TTYD_PORT}/terminal/"},
         "terminal_url": "/terminal/",
         "track": bool(opts.repo),
