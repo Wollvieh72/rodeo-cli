@@ -216,6 +216,11 @@ main { display: grid; grid-template-columns: 64px minmax(340px, var(--guide, 460
 .content p, .content li { margin: .55em 0; }
 .content a { color: var(--link); text-underline-offset: 2px; }
 .content img { height: auto; border-radius: var(--r-sm); }
+/* a track's picture bullet that is too big for the text (see fitBullets) */
+.content .pic-bullets { list-style: none; padding-left: 1.9em; }
+.content .pic-bullets > li { position: relative; }
+.content .pic-bullets > li::before { content: ""; position: absolute; left: -1.75em; top: .2em; width: 1.4em; height: 1.1em;
+  background: var(--pic-bullet) no-repeat center / contain; }
 .content hr { border: 0; border-top: 1px solid var(--line); margin: 24px 0; }
 .content table { border-collapse: collapse; font-size: 14px; margin: 1em 0; display: block; overflow-x: auto; }
 .content th, .content td { border: 1px solid var(--line); padding: 6px 10px; text-align: left; vertical-align: top; }
