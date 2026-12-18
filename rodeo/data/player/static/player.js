@@ -135,7 +135,38 @@
     box.innerHTML = clean(window.marked ? restoreVars(marked.parse(markdown || "")) : (markdown || ""));
     box.querySelectorAll("style").forEach((s) => trackStyles.append(s));
     decorate(box);
+    // The caller puts the box (or its children) into the page right after
+    // this returns; only then do the track's styles apply to its lists.
+    const lists = [...box.querySelectorAll("ul, ol")];
+    if (lists.length) setTimeout(() => fitBullets(lists));
     return box;
+  }
+
+  // A track may give its lists a picture bullet (list-style-image). Browsers
+  // draw that picture at its natural size and CSS cannot scale it, so a logo
+  // meant as a bullet pushes every item down and hangs off the left edge.
+  // Pictures taller than the text are drawn instead as a ::before the size
+  // of a letter. Small ones stay real list bullets.
+  const bulletSize = new Map();
+  function bulletPicture(url) {
+    if (!bulletSize.has(url)) bulletSize.set(url, new Promise((done) => {
+      const img = new Image();
+      img.onload = () => done([img.naturalWidth, img.naturalHeight]);
+      img.onerror = () => done(null);
+      img.src = url;
+    }));
+    return bulletSize.get(url);
+  }
+  function fitBullets(lists) {
+    lists.forEach(async (list) => {
+      if (!list.isConnected || list.classList.contains("pic-bullets")) return;
+      const cs = getComputedStyle(list), m = cs.listStyleImage.match(/^url\(\s*["']?(.*?)["']?\s*\)$/);
+      if (!m) return;
+      const size = await bulletPicture(m[1]);
+      if (!size || size[1] <= 1.5 * parseFloat(cs.fontSize)) return;
+      list.style.setProperty("--pic-bullet", cs.listStyleImage);
+      list.classList.add("pic-bullets");
+    });
   }
 
   function decorate(box) {
