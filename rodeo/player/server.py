@@ -302,19 +302,28 @@ class Player:
             # A sandbox address (https://uplink.production.<sandbox domain>/...): the UI whose
             # tab_hostname is its first label, with its path. A public site stays as it is.
             u = urllib.parse.urlsplit(t.url)
-            first = (u.hostname or "").split(".", 1)[0]
-            if first in self.cfg.tab_hosts:
+            first = self._website_ui(t.url)
+            if first:
                 base = self.cfg.tab_hosts[first]
                 return base.rstrip("/") + u.path if u.path not in ("", "/") and _TAB_PATH.fullmatch(u.path) else base
             if u.scheme == "https" and "$" not in t.url and "[[" not in t.url:
                 return t.url
         return ""
 
-    @staticmethod
-    def _probe_key(t: Tab) -> str:
+    def _probe_key(self, t: Tab) -> str:
         if t.type == "terminal":
             return "terminal"
-        return str(t.port) if t.port is not None else t.hostname
+        if t.port is not None:
+            return str(t.port)
+        if t.type == "website" and t.url and not t.hostname:
+            # As _tab_url: a sandbox address is checked as the UI of its first name label.
+            return self._website_ui(t.url) or ""
+        return t.hostname
+
+    def _website_ui(self, url: str) -> str | None:
+        """The tab_hosts name a website tab's sandbox URL stands for (its first label), if any."""
+        first = (urllib.parse.urlsplit(url).hostname or "").split(".", 1)[0]
+        return first if first in self.cfg.tab_hosts else None
 
     def tabs(self, index: int) -> list[dict[str, Any]]:
         out = []

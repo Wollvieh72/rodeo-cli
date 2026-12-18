@@ -346,6 +346,12 @@ def test_website_tabs_open_the_ui_of_their_first_name_or_a_public_site(tmp_path)
     assert url(Tab("A", "website", url="https://apps.rancher.io/")) == "https://apps.rancher.io/"
     assert url(Tab("O", "website", url="https://observability.ops.${_SANDBOX_ID}.rodeo.local")) == ""
     assert url(Tab("R", "browser", hostname="rancher")) == "https://rancher.1-2-3-4.sslip.io:8443/"
+    # The health check takes the same UI for such a tab (its probe key), a public site has none.
+    key = pl._probe_key
+    assert key(Tab("U", "website", url="https://uplink.production.${_SANDBOX_ID}.rodeo.local")) == "uplink"
+    assert key(Tab("A", "website", url="https://apps.rancher.io/")) == ""
+    assert key(Tab("R", "browser", hostname="rancher")) == "rancher"
+    assert key(Tab("T", "terminal", hostname="ops")) == "terminal"
 
 
 # ---- a terminal tab per host ------------------------------------------------------------------
