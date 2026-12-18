@@ -717,6 +717,12 @@ unset CREDENTIALS_DIRECTORY
 if systemctl is-active -q firewalld; then
   {firewall}
 fi
+# SELinux enforcing (SLES 16): Caddy runs as httpd_t, which may not connect to the player, ttyd or the lab's
+# UIs without this boolean, the usual one for a reverse proxy (502 "connect: permission denied", seen live
+# 2026-12-18).
+if command -v getenforce >/dev/null 2>&1 && [ "$(getenforce)" = Enforcing ] && command -v setsebool >/dev/null 2>&1; then
+  setsebool -P httpd_can_network_connect 1
+fi
 systemctl daemon-reload
 systemctl enable -q rodeo-player rodeo-player-ttyd rodeo-player-caddy
 systemctl restart rodeo-player rodeo-player-ttyd rodeo-player-caddy
@@ -979,7 +985,9 @@ def run_setup(opts: SetupOptions, *, sudo_user: str | None) -> dict:
         "uis": [{"key": ui.key, "label": ui.label, "url": opts.url(n[ui.key])} for ui in opts.profile.uis],
         "ca_root": "" if opts.tls_pem else str(CA_ROOT),
         "variables_seeded": seeded,
-        **({"variables_missing": [k for k in prof.host_variables if k not in seeded]} if prof.host_variables else {}),
+        # What the chapters will show as <NAME>: not set now, by this setup or an earlier one.
+        **({"variables_missing": [k for k in prof.host_variables if k not in runner.variables()]}
+           if prof.host_variables else {}),
         **({"host_variables_problem": host_vars_problem} if host_vars_problem else {}),
         "chapters": len(runner.chapters),
         "credentials": len(opts.profile.credentials),
