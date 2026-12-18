@@ -90,6 +90,10 @@ class PlayerUI:
     scheme: str = "https"  # how the product serves it: https (self-signed is fine) or http
     lobby: bool = True     # False: not probed, so the lobby does not wait for it
     tab_hostname: str = ""  # the sandbox service a track tab names (hostname:, no port), or ""
+    # The name the upstream routes by (an ingress: rancher.manager.<domain>), or "" for the browser's.
+    # Set, the proxy sends it as Host and TLS server name and puts the player's name back into
+    # redirects; Origin and Referer go up with it.
+    upstream_host: str = ""
 
 
 @dataclass(frozen=True)
@@ -228,6 +232,10 @@ class PlayerProfile:
             for _kind, key in _UI_REF_RE.findall(new):
                 if key not in keys:
                     raise ProfileError(f"{where}: replace names UI {key!r}, which this profile does not have")
+        for ui in self.uis:
+            if ui.upstream_host and not re.match(r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$",
+                                                 ui.upstream_host):
+                raise ProfileError(f"{where}: uis.{ui.key}.upstream_host is a DNS name, got {ui.upstream_host!r}")
         if self.script_hosts:
             from .runner import check_script_hosts
 
@@ -259,7 +267,7 @@ def _secret_ref(name: str, var: str, value: Any) -> str:
     return text[2:]
 
 
-def resolve_values(values: dict[str, str], names: dict[str, str]) -> dict[str, str]:
+def resolve_values(values: dict[str, str], names: dict[str, str], port: int = 443) -> dict[str, str]:
     """The plain values with ``{ui:<key>}`` / ``{ui_host:<key>}`` filled from the lab's
     public *names* (UI key -> host name); a UI with no name leaves the value out."""
     out = {}
@@ -267,7 +275,8 @@ def resolve_values(values: dict[str, str], names: dict[str, str]) -> dict[str, s
         missing = [key for _kind, key in _UI_REF_RE.findall(text) if not names.get(key)]
         if missing:
             continue
-        out[var] = _UI_REF_RE.sub(lambda m: (f"https://{names[m.group(2)]}/" if m.group(1) == "ui"
+        hp = "" if port == 443 else f":{port}"
+        out[var] = _UI_REF_RE.sub(lambda m: (f"https://{names[m.group(2)]}{hp}/" if m.group(1) == "ui"
                                              else names[m.group(2)]), text)
     return out
 
@@ -285,7 +294,8 @@ def parse(name: str, raw: Any) -> PlayerProfile:
             raise ProfileError(f"{name}/{FILE}: tab_port must be a number") from exc
         uis.append(PlayerUI(str(u.get("key") or ""), str(u.get("label") or u.get("key") or ""),
                             str(u.get("upstream") or ""), port, str(u.get("scheme") or "https"),
-                            bool(u.get("lobby", True)), str(u.get("tab_hostname") or "")))
+                            bool(u.get("lobby", True)), str(u.get("tab_hostname") or ""),
+                            str(u.get("upstream_host") or "").lower()))
     creds = []
     for i, c in enumerate(raw.get("credentials") or []):
         if not isinstance(c, dict):

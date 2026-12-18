@@ -159,6 +159,7 @@ class Tab:
     port: int | None = None
     path: str = "/"
     protocol: str = "https"
+    url: str = ""          # a website tab's own address
 
 
 @dataclass(frozen=True)
@@ -252,6 +253,7 @@ def _tabs(meta: dict) -> tuple[Tab, ...]:
             port=int(port) if port is not None else None,
             path=str(t.get("path") or "/"),
             protocol=str(t.get("protocol") or "https"),
+            url=str(t.get("url") or ""),
         ))
     return tuple(tabs)
 

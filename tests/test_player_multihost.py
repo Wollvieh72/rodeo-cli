@@ -266,3 +266,72 @@ def test_host_variables_come_from_each_hosts_environment(tmp_path, fake_ssh):
     assert not list((tmp_path / "state").glob("import-host-variables*"))
     with pytest.raises(ValueError):
         r.import_host_variables(["X; rm -rf /"])
+
+
+# ---- a player on another port, upstreams that route by their own name, website tabs ---------
+
+def _ui_profile():
+    from rodeo.player import profile as p
+
+    return p.parse("rancher", {"title": "T", "uis": [
+        {"key": "rancher", "upstream": "10.43.0.10:443", "tab_port": 443, "tab_hostname": "rancher"},
+        {"key": "uplink", "upstream": "10.0.1.12:443", "tab_port": 1, "tab_hostname": "uplink",
+         "upstream_host": "uplink.production.abc.rodeo.local"}],
+        "values": {"RANCHER_URL": "{ui:rancher}"}})
+
+
+def test_another_port_is_in_every_address_and_the_caddyfile():
+    from rodeo.player import setup as s
+
+    opts = s.SetupOptions(base="1-2-3-4.sslip.io", track_ref="", profile=_ui_profile(), port=8443)
+    opts.validate()
+    cfg = s.player_config(opts)
+    assert cfg["public_port"] == 8443
+    assert cfg["tab_hosts"]["rancher"] == "https://rancher.1-2-3-4.sslip.io:8443/"
+    caddy = s.caddyfile(opts)
+    assert "\n1-2-3-4.sslip.io:8443 {" in caddy and "\nrancher.1-2-3-4.sslip.io:8443 {" in caddy
+    # Products build absolute links from the name the browser used: with its port.
+    rancher = caddy.split("rancher.1-2-3-4.sslip.io:8443 {")[1].split("\n}\n")[0]
+    assert "header_up Host {hostport}" in rancher and "header_up X-Forwarded-Host {hostport}" in rancher
+    assert "firewall-cmd -q --add-port=8443/tcp" in s.install_script(opts, "/usr/local/bin/rodeo")
+    from rodeo.player.profile import resolve_values
+    assert resolve_values({"U": "{ui:rancher}"}, opts.names, 8443) == {"U": "https://rancher.1-2-3-4.sslip.io:8443/"}
+    for bad in (80, 8680, 70000):
+        with pytest.raises(ValueError):
+            s.SetupOptions(base="1-2-3-4.sslip.io", track_ref="", profile=_ui_profile(), port=bad).validate()
+    # 443: as before.
+    plain = s.caddyfile(s.SetupOptions(base="1-2-3-4.sslip.io", track_ref="", profile=_ui_profile()))
+    assert "sslip.io:" not in plain and "{hostport}" not in plain.split("uplink.1-2-3-4")[0]
+
+
+def test_an_upstream_host_is_sent_upstream_and_mapped_back():
+    from rodeo.player import profile as p
+    from rodeo.player import setup as s
+
+    caddy = s.caddyfile(s.SetupOptions(base="1-2-3-4.sslip.io", track_ref="", profile=_ui_profile(), port=8443))
+    uplink = caddy.split("uplink.1-2-3-4.sslip.io:8443 {")[1].split("\n}\n")[0]
+    assert "header_up Host uplink.production.abc.rodeo.local" in uplink
+    assert "tls_server_name uplink.production.abc.rodeo.local" in uplink
+    assert r"header_down Location ^https?://uplink\.production\.abc\.rodeo\.local(:443)?/ https://{hostport}/" in uplink
+    assert "header_up Origin" in uplink and "header_down -X-Frame-Options" in uplink
+    with pytest.raises(p.ProfileError):
+        p.parse("x", {"title": "T", "uis": [{"key": "a", "upstream": "10.0.0.1:443", "tab_port": 1,
+                                              "upstream_host": "bad host;x"}]})
+
+
+def test_website_tabs_open_the_ui_of_their_first_name_or_a_public_site(tmp_path):
+    from rodeo.player.runner import Tab
+    from rodeo.player.server import Player, PlayerConfig
+
+    cfg = PlayerConfig(track_dir=str(tmp_path), state_dir=str(tmp_path / "s"), track=False,
+                       tab_hosts={"uplink": "https://uplink.1-2-3-4.sslip.io:8443/",
+                                  "rancher": "https://rancher.1-2-3-4.sslip.io:8443/"})
+    pl = Player(cfg)
+    url = pl._tab_url
+    assert url(Tab("U", "website", url="https://uplink.production.${_SANDBOX_DNS:-${_SANDBOX_ID}.rodeo.local}")) \
+        == "https://uplink.1-2-3-4.sslip.io:8443/"
+    assert url(Tab("U", "website", url="https://uplink.production.x.rodeo.local/dash/1")) \
+        == "https://uplink.1-2-3-4.sslip.io:8443/dash/1"
+    assert url(Tab("A", "website", url="https://apps.rancher.io/")) == "https://apps.rancher.io/"
+    assert url(Tab("O", "website", url="https://observability.ops.${_SANDBOX_ID}.rodeo.local")) == ""
+    assert url(Tab("R", "browser", hostname="rancher")) == "https://rancher.1-2-3-4.sslip.io:8443/"

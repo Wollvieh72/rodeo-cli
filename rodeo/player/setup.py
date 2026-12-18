@@ -110,6 +110,11 @@ class SetupOptions:
     domain: str = ""
     # Certificate chain + key (PEM). Empty = Caddy's own CA. Never in repr.
     tls_pem: str = field(default="", repr=False)
+    # The HTTPS port of the player and its UIs (443; another where a lab product holds 443).
+    port: int = 443
+
+    def url(self, name: str, path: str = "/") -> str:
+        return f"https://{name}{'' if self.port == 443 else f':{self.port}'}{path}"
 
     @property
     def repo(self) -> str:
@@ -149,6 +154,8 @@ class SetupOptions:
         elif self.track_ref:
             raise ValueError(f"lab profile {self.profile.name} has no track: drop --track-ref")
         check_timeout_ok(self.check_timeout)
+        if not (self.port == 443 or 1024 <= self.port <= 65535) or self.port in (PLAYER_PORT, TTYD_PORT):
+            raise ValueError(f"--port is 443 or a free port from 1024 to 65535, got {self.port}")
 
     @property
     def names(self) -> dict[str, str]:
@@ -281,7 +288,11 @@ def local_base() -> str:
 def caddyfile(opts: SetupOptions) -> str:
     n = opts.names
 
-    def upstream(name: str, target: str, scheme: str = "https") -> str:
+    site = (lambda name: name) if opts.port == 443 else (lambda name: f"{name}:{opts.port}")
+    # The name the browser asked for, with its port when not 443: products build absolute links from it.
+    hp = "host" if opts.port == 443 else "hostport"
+
+    def upstream(name: str, target: str, scheme: str = "https", upstream_host: str = "") -> str:
         # The products serve their own self-signed certificates on the lab
         # network; the browser only ever sees Caddy's. X-Frame-Options is
         # dropped so the UIs can sit in the player's iframes. Host is the
@@ -291,9 +302,19 @@ def caddyfile(opts: SetupOptions) -> str:
         # (found live 2026-11-25).
         # Every request asks the player first (forward_auth), except the
         # cookie hop the player itself answers (see rodeo.player.auth).
-        tls = ("\n\t\ttransport http {\n\t\t\ttls_insecure_skip_verify\n\t\t}"
+        # An upstream that routes by its own name (an ingress) gets that name as Host and TLS
+        # server name; its redirects, and the Origin and Referer it checks, are mapped between
+        # the two names, so the browser only ever sees the player's.
+        sni = f"\n\t\t\ttls_server_name {upstream_host}" if upstream_host else ""
+        tls = (f"\n\t\ttransport http {{\n\t\t\ttls_insecure_skip_verify{sni}\n\t\t}}"
                if scheme == "https" else "")
-        return f"""{name} {{
+        hq = re.escape(upstream_host)
+        hosts = (f"\n\t\theader_up Host {upstream_host}"
+                 f"\n\t\theader_up Origin ^https?://[^/]+$ https://{upstream_host}"
+                 f"\n\t\theader_up Referer ^https?://[^/]+/ https://{upstream_host}/"
+                 f"\n\t\theader_down Location ^https?://{hq}(:443)?/ https://{{hostport}}/"
+                 if upstream_host else f"\n\t\theader_up Host {{{hp}}}")
+        return f"""{site(name)} {{
 \t{opts.tls_directive}
 \t@hop path /.rodeo/auth
 \t@protected not path /.rodeo/auth
@@ -304,16 +325,15 @@ def caddyfile(opts: SetupOptions) -> str:
 \t\treverse_proxy 127.0.0.1:{PLAYER_PORT}
 \t}}
 \thandle {{
-\treverse_proxy {scheme}://{target} {{
-\t\theader_up Host {{host}}
-\t\theader_up X-Forwarded-Host {{host}}{tls}
+\treverse_proxy {scheme}://{target} {{{hosts}
+\t\theader_up X-Forwarded-Host {{{hp}}}{tls}
 \t\theader_down -X-Frame-Options
 \t}}
 \t}}
 }}
 """
 
-    uis = "\n".join(upstream(n[ui.key], ui.upstream, ui.scheme) for ui in opts.profile.uis)
+    uis = "\n".join(upstream(n[ui.key], ui.upstream, ui.scheme, ui.upstream_host) for ui in opts.profile.uis)
     # disable_redirects: Caddy must not bind :80. The lab already serves
     # something there (nginx), and tls internal needs no HTTP challenge.
     return f"""{{
@@ -322,7 +342,7 @@ def caddyfile(opts: SetupOptions) -> str:
 \tauto_https disable_redirects
 }}
 
-{n['player']} {{
+{site(n['player'])} {{
 \t{opts.tls_directive}
 \t@protected not path /enter /auth/hop /favicon.ico
 \tforward_auth @protected 127.0.0.1:{PLAYER_PORT} {{
@@ -353,11 +373,11 @@ def player_config(opts: SetupOptions) -> dict:
         "listen": "127.0.0.1",
         "port": PLAYER_PORT,
         "sandbox_id": opts.sandbox_id,
-        "tab_urls": {str(ui.tab_port): f"https://{n[ui.key]}/" for ui in opts.profile.uis},
+        "tab_urls": {str(ui.tab_port): opts.url(n[ui.key]) for ui in opts.profile.uis},
         # Tabs that name a UI by its sandbox service (hostname:, no port).
-        "tab_hosts": {ui.tab_hostname: f"https://{n[ui.key]}/" for ui in opts.profile.uis if ui.tab_hostname},
+        "tab_hosts": {ui.tab_hostname: opts.url(n[ui.key]) for ui in opts.profile.uis if ui.tab_hostname},
         # Literal text in the chapters -> text (the profile's replace, UI names filled in).
-        "replace": resolve_values(opts.profile.replace, n),
+        "replace": resolve_values(opts.profile.replace, n, opts.port),
         "check_timeout": opts.check_timeout,
         # Health probes go straight to the upstreams Caddy proxies, not the
         # public names (those sit behind the lab login).
@@ -376,6 +396,7 @@ def player_config(opts: SetupOptions) -> dict:
         "auth_file": str(AUTH_FILE),
         "kubeconfig": str(PLAYER_KUBECONFIG) if opts.profile.kubeconfig else "",
         "hosts": dict(n),
+        **({"public_port": opts.port} if opts.port != 443 else {}),
         # A track with scripts on several hosts: where each runs, with which key and environment.
         **({"script_hosts": dict(opts.profile.script_hosts), "ssh_key": opts.profile.ssh_key}
            if opts.profile.script_hosts else {}),
@@ -643,7 +664,8 @@ unset CREDENTIALS_DIRECTORY
 # back in front of rodeo's DNAT accept and silently breaks the lab's own
 # :8443/:30002 access (seen live 2026-11-25; rodeo's finalise re-asserts it).
 if systemctl is-active -q firewalld; then
-  firewall-cmd -q --add-service=https && firewall-cmd -q --permanent --add-service=https
+  {"firewall-cmd -q --add-service=https && firewall-cmd -q --permanent --add-service=https" if opts.port == 443 else
+   f"firewall-cmd -q --add-port={opts.port}/tcp && firewall-cmd -q --permanent --add-port={opts.port}/tcp"}
 fi
 systemctl daemon-reload
 systemctl enable -q rodeo-player rodeo-player-ttyd rodeo-player-caddy
@@ -892,7 +914,7 @@ def run_setup(opts: SetupOptions, *, sudo_user: str | None) -> dict:
     for key, value in lab_passwords(sudo_user, opts.profile.variables).items():
         runner.set_variable(key, value)
         seeded.append(key)
-    for key, value in resolve_values(opts.profile.values, opts.names).items():
+    for key, value in resolve_values(opts.profile.values, opts.names, opts.port).items():
         runner.set_variable(key, value)
         seeded.append(key)
     host_vars_problem = ""
@@ -901,10 +923,10 @@ def run_setup(opts: SetupOptions, *, sudo_user: str | None) -> dict:
         seeded += found
     n = opts.names
     return {
-        "access_url": f"https://{n['player']}/enter?t={access.token}",
-        "player": f"https://{n['player']}/",
+        "access_url": opts.url(n['player'], f"/enter?t={access.token}"),
+        "player": opts.url(n['player']),
         "profile": opts.profile.name,
-        "uis": [{"key": ui.key, "label": ui.label, "url": f"https://{n[ui.key]}/"} for ui in opts.profile.uis],
+        "uis": [{"key": ui.key, "label": ui.label, "url": opts.url(n[ui.key])} for ui in opts.profile.uis],
         "ca_root": "" if opts.tls_pem else str(CA_ROOT),
         "variables_seeded": seeded,
         **({"variables_missing": [k for k in prof.host_variables if k not in seeded]} if prof.host_variables else {}),
