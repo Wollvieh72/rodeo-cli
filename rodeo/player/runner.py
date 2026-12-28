@@ -19,8 +19,8 @@ suse-virt-rodeo). The runner uses them like this:
 Several hosts (``script_hosts`` in the player config): a track host name ->
 ``local`` (the player's own host) or ``[user@]address`` reached over SSH.
 The runner then takes ``<kind>-<host>`` for each of them and runs them one
-after the other, in that order, for one button; a failing one stops there
-(the track's own platform starts them in parallel). A remote script gets the same
+after the other, in alphabetical order of the host names as on the track's own platform, for
+one button; a failing one stops there. A remote script gets the same
 environment as a local one and, sent along with it, the ``agent`` shim,
 ``fail-message`` and the current agent variables; what it sets comes back.
 So ``agent variable set`` on one host and ``get`` on another work as in
@@ -116,7 +116,8 @@ def _b64(data: bytes | str) -> str:
 
 
 def check_script_hosts(hosts: dict) -> dict[str, str]:
-    """``{track host name: "local" | "[user@]address"}``, in run order. Raises ValueError."""
+    """``{track host name: "local" | "[user@]address"}``, sorted by host name, which is the run
+    order (as on the track's own platform), whatever the order in the config. Raises ValueError."""
     if not isinstance(hosts, dict) or not hosts:
         raise ValueError("script_hosts must map track host names to 'local' or '[user@]address'")
     out = {}
@@ -126,7 +127,7 @@ def check_script_hosts(hosts: dict) -> dict[str, str]:
         if not isinstance(where, str) or not (where == LOCAL or SSH_TARGET.match(where)):
             raise ValueError(f"script_hosts.{name}: {where!r} is neither 'local' nor '[user@]address'")
         out[name] = where
-    return out
+    return dict(sorted(out.items()))
 
 
 def check_timeout_ok(value: object) -> int:
@@ -615,7 +616,7 @@ class Runner:
 
     def import_host_variables(self, keys: list[str] | tuple[str, ...]) -> tuple[list[str], str]:
         """Take each of *keys* that no chapter script has set yet from the hosts' environment
-        (with the env_file read), host by host in script_hosts order: a later host's value wins.
+        (with the env_file read), host by host in run order: a later host's value wins.
         Returns the keys now set and the output of a host that failed ("" when none did)."""
         want = [k for k in keys if k not in self.variables()]
         bad = [k for k in want if not re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", k)]

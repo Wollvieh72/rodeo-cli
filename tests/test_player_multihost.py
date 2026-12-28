@@ -56,6 +56,17 @@ def test_load_track_takes_each_hosts_scripts_in_host_order(tmp_path):
     assert [h for h, _ in load_track(tmp_path)[0].scripts["setup"]] == ["kvm-host"]
 
 
+def test_hosts_run_in_alphabetical_order_whatever_the_config_says(tmp_path, fake_ssh):
+    """As on Instruqt, so that a track behaves the same on both."""
+    hosts = {"production": "root@production", "ops": "root@ops", "manager": "local"}
+    track = tmp_path / "track"
+    _chapter(track, "01-one", {f"setup-{h}": f"echo {h}" for h in hosts})
+    r = Runner(track, tmp_path / "state", home=str(tmp_path), kubeconfig="", script_hosts=hosts,
+               ssh_command=(str(fake_ssh),))
+    assert r.enter().results[0].host == "manager+ops+production"
+    assert list(check_script_hosts(hosts)) == ["manager", "ops", "production"]
+
+
 def test_variables_set_on_one_host_are_read_on_another(tmp_path, fake_ssh):
     track = tmp_path / "track"
     _chapter(track, "01-one", {
